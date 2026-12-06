@@ -18,7 +18,7 @@ import java.util.UUID;
 @Entity
 public class Patient {
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.AUTO)
     private UUID id;
 
     @NotNull
@@ -37,5 +37,5 @@ public class Patient {
 
     @NotNull
     @CreationTimestamp
-    private LocalDateTime registrationDate;
+    private LocalDateTime registered_Date;
 }
