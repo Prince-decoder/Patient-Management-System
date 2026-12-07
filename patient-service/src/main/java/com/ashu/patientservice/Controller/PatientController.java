@@ -10,6 +10,7 @@ import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/patients")
@@ -29,5 +30,19 @@ public class PatientController {
     public ResponseEntity<PatientDTO> addPatient(@Valid @RequestBody PatientRequestDTO dto)
     {
         return ResponseEntity.accepted().body(patientService.setPatient(dto));
+    }
+
+    @PutMapping("{id}/update")
+    public ResponseEntity<PatientDTO> updatPatient(@PathVariable UUID id,
+                                                   @Valid @RequestBody PatientRequestDTO dto)
+    {
+        return ResponseEntity.accepted().body(patientService.updatePatient(id,dto));
+    }
+
+    @DeleteMapping("{id}/delete")
+    public ResponseEntity<String> deletePatient(@PathVariable UUID id)
+    {
+        patientService.deletePatient(id);
+        return ResponseEntity.ok("Deleted");
     }
 }
