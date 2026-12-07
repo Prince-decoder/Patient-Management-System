@@ -1,5 +1,6 @@
 package com.ashu.patientservice.Service;
 
+import com.ashu.patientservice.Controller.PatientRequestDTO;
 import com.ashu.patientservice.DTO.PatientDTO;
 import com.ashu.patientservice.Model.Patient;
 import com.ashu.patientservice.Repository.PatientRepository;
@@ -33,5 +34,11 @@ public class PatientService {
             patientDTOList.add(PatientMapper.toPatientDTO(patient));
         });
         return patientDTOList;
+    }
+
+    public PatientDTO setPatient(PatientRequestDTO patient)
+    {
+        Patient newPatient = patientRepository.save(PatientMapper.toPatient(patient));
+        return PatientMapper.toPatientDTO(newPatient);
     }
 }
