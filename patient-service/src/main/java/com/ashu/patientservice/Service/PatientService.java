@@ -3,6 +3,7 @@ package com.ashu.patientservice.Service;
 import com.ashu.patientservice.Controller.PatientRequestDTO;
 import com.ashu.patientservice.DTO.PatientDTO;
 import com.ashu.patientservice.Exception.EmailAlreadyExitsException;
+import com.ashu.patientservice.Exception.PatientNotFoundException;
 import com.ashu.patientservice.Model.Patient;
 import com.ashu.patientservice.Repository.PatientRepository;
 import com.ashu.patientservice.mapper.PatientMapper;
@@ -11,6 +12,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 public class PatientService {
@@ -44,5 +46,22 @@ public class PatientService {
         }
         Patient newPatient = patientRepository.save(PatientMapper.toPatient(patient));
         return PatientMapper.toPatientDTO(newPatient);
+    }
+
+    public PatientDTO updatePatient(UUID id, PatientRequestDTO patient)
+    {
+        Patient update= patientRepository.findById(id).orElseThrow(()->new PatientNotFoundException("Patient doesn't exists with id :"+id));
+        if(patientRepository.existsByEmail(update.getEmail()) && !patient.getEmail().equals(update.getEmail()))
+        {
+            throw new EmailAlreadyExitsException("A patient already exists with :"+ update.getEmail());
+        }
+        Patient updatedPatient = PatientMapper.updatingPatient(update,patient);
+        patientRepository.save(updatedPatient);
+        return PatientMapper.toPatientDTO(updatedPatient);
+    }
+
+    public void deletePatient(UUID id)
+    {
+        patientRepository.deleteById(id);
     }
 }
