@@ -1,7 +1,11 @@
 package com.ashu.patientservice.mapper;
 
+import com.ashu.patientservice.Controller.PatientRequestDTO;
 import com.ashu.patientservice.DTO.PatientDTO;
 import com.ashu.patientservice.Model.Patient;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 
 public class PatientMapper {
 
@@ -13,5 +17,13 @@ public class PatientMapper {
         patientDTO.setEmail(patient.getEmail());
         patientDTO.setDateOfBirth(patient.getAddress());
         return patientDTO;
+    }
+    public static Patient toPatient(PatientRequestDTO patientDTO) {
+        Patient patient = new Patient();
+        patient.setAddress(patientDTO.getAddress());
+        patient.setEmail(patientDTO.getEmail());
+        patient.setName(patientDTO.getName());
+        patient.setDateOfBirth(LocalDate.parse(patientDTO.getDateOfBirth()));
+        return patient;
     }
 }
