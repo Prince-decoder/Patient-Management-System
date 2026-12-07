@@ -2,6 +2,7 @@ package com.ashu.patientservice.Service;
 
 import com.ashu.patientservice.Controller.PatientRequestDTO;
 import com.ashu.patientservice.DTO.PatientDTO;
+import com.ashu.patientservice.Exception.EmailAlreadyExitsException;
 import com.ashu.patientservice.Model.Patient;
 import com.ashu.patientservice.Repository.PatientRepository;
 import com.ashu.patientservice.mapper.PatientMapper;
@@ -38,6 +39,9 @@ public class PatientService {
 
     public PatientDTO setPatient(PatientRequestDTO patient)
     {
+        if(patientRepository.existsByEmail(patient.getEmail())){
+            throw new EmailAlreadyExitsException("A patient with this email exists"+ patient.getEmail());
+        }
         Patient newPatient = patientRepository.save(PatientMapper.toPatient(patient));
         return PatientMapper.toPatientDTO(newPatient);
     }
