@@ -15,11 +15,18 @@ public class PatientMapper {
         patientDTO.setName(patient.getName());
         patientDTO.setAddress(patient.getAddress());
         patientDTO.setEmail(patient.getEmail());
-        patientDTO.setDateOfBirth(patient.getAddress());
+        patientDTO.setDateOfBirth(patient.getDateOfBirth().toString());
         return patientDTO;
     }
     public static Patient toPatient(PatientRequestDTO patientDTO) {
         Patient patient = new Patient();
+        patient.setAddress(patientDTO.getAddress());
+        patient.setEmail(patientDTO.getEmail());
+        patient.setName(patientDTO.getName());
+        patient.setDateOfBirth(LocalDate.parse(patientDTO.getDateOfBirth()));
+        return patient;
+    }
+    public static Patient updatingPatient(Patient patient,PatientRequestDTO patientDTO) {
         patient.setAddress(patientDTO.getAddress());
         patient.setEmail(patientDTO.getEmail());
         patient.setName(patientDTO.getName());
