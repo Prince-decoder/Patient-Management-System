@@ -9,6 +9,7 @@ import com.ashu.patientservice.Repository.PatientRepository;
 import com.ashu.patientservice.mapper.PatientMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.yaml.snakeyaml.events.Event;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -51,7 +52,7 @@ public class PatientService {
     public PatientDTO updatePatient(UUID id, PatientRequestDTO patient)
     {
         Patient update= patientRepository.findById(id).orElseThrow(()->new PatientNotFoundException("Patient doesn't exists with id :"+id));
-        if(patientRepository.existsByEmail(update.getEmail()) && !patient.getEmail().equals(update.getEmail()))
+        if(patientRepository.existsByEmailAndIdNot(patient.getEmail(),id))
         {
             throw new EmailAlreadyExitsException("A patient already exists with :"+ update.getEmail());
         }
