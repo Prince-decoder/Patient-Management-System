@@ -1,0 +1,45 @@
+services:
+
+  patient-service:
+    container_name: patient-service
+    build: ./patient-service
+    image: ashutoshdocker91/patient-service:latest
+    ports:
+      - "4000:4000"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://patient-service-db:5432/db
+      SPRING_DATASOURCE_USERNAME: ashu
+      SPRING_DATASOURCE_PASSWORD: ashu
+      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+      SPRING_JPA_SHOW_SQL: "true"
+      SPRING_SQL_INIT_MODE: always
+    depends_on:
+      - patient-service-db
+    networks:
+      - internal
+
+  patient-service-db:
+    image: postgres:16
+    container_name: patient-service-db
+    ports:
+      - "5000:5432"
+    environment:
+      POSTGRES_DB: db
+      POSTGRES_USER: ashu
+      POSTGRES_PASSWORD: ashu
+    networks:
+      - internal
+    volumes:
+      - patient-service-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U ashu -d db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  patient-service-db:
+
+networks:
+  internal:
+    driver: bridge
