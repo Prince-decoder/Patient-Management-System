@@ -1,5 +1,4 @@
 services:
-
   patient-service:
     container_name: patient-service
     build: ./patient-service
@@ -7,6 +6,12 @@ services:
     ports:
       - "4000:4000"
     environment:
+
+
+
+      BILLING_SERVICE_GRPC_PORT: 9001
+      BILLING_SERVICE_ADDRESS: billing-service
+
       SPRING_DATASOURCE_URL: jdbc:postgresql://patient-service-db:5432/db
       SPRING_DATASOURCE_USERNAME: ashu
       SPRING_DATASOURCE_PASSWORD: ashu
@@ -14,9 +19,25 @@ services:
       SPRING_JPA_SHOW_SQL: "true"
       SPRING_SQL_INIT_MODE: always
     depends_on:
-      - patient-service-db
+      patient-service-db:
+        condition: service_healthy
+      billing-service:
+        condition: service_started
+
     networks:
       - internal
+
+  billing-service:
+    container_name: billing-service
+    build: ./billing-service
+    image: ashutoshdocker91/billing-service:latest
+    ports:
+      - "4001:4001"
+      - "9001:9001"
+    networks:
+      - internal
+
+
 
   patient-service-db:
     image: postgres:16
@@ -27,12 +48,12 @@ services:
       POSTGRES_DB: db
       POSTGRES_USER: ashu
       POSTGRES_PASSWORD: ashu
-    networks:
-      - internal
     volumes:
       - patient-service-db:/var/lib/postgresql/data
+    networks:
+      - internal
     healthcheck:
-      test: ["CMD-SHELL","pg_isready -U ashu -d db"]
+      test: ["CMD-SHELL", "pg_isready -U ashu -d db"]
       interval: 5s
       timeout: 5s
       retries: 5
