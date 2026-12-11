@@ -6,6 +6,8 @@ import com.ashu.patientservice.Exception.EmailAlreadyExitsException;
 import com.ashu.patientservice.Exception.PatientNotFoundException;
 import com.ashu.patientservice.Model.Patient;
 import com.ashu.patientservice.Repository.PatientRepository;
+import com.ashu.patientservice.grpc.BillingServiceGrpcClient;
+import com.ashu.patientservice.kafka.KafkaProducer;
 import com.ashu.patientservice.mapper.PatientMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -19,10 +21,17 @@ import java.util.UUID;
 public class PatientService {
 
     private PatientRepository patientRepository;
+    private final BillingServiceGrpcClient billingServiceGrpcClient;
 
-    PatientService(PatientRepository patientRepository)
+
+    PatientService(PatientRepository patientRepository,
+                   BillingServiceGrpcClient billingServiceGrpcClient
+                   )
+
     {
         this.patientRepository = patientRepository;
+        this.billingServiceGrpcClient = billingServiceGrpcClient;
+
     }
 
     public List<PatientDTO> getPatients()
@@ -46,6 +55,11 @@ public class PatientService {
             throw new EmailAlreadyExitsException("A patient with this email exists"+ patient.getEmail());
         }
         Patient newPatient = patientRepository.save(PatientMapper.toPatient(patient));
+
+        billingServiceGrpcClient.createBillingAccount(newPatient.getId().toString(),newPatient.getName(),newPatient.getEmail());
+
+
+
         return PatientMapper.toPatientDTO(newPatient);
     }
 
