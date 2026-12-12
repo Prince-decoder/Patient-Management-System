@@ -4,7 +4,7 @@ WORKDIR /app
 
 COPY pom.xml .
 
-RUN mvn dependency:resolve -B
+RUN mvn dependency:go-offline -B
 
 COPY src ./src
 
