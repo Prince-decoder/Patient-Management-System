@@ -22,16 +22,16 @@ public class PatientService {
 
     private PatientRepository patientRepository;
     private final BillingServiceGrpcClient billingServiceGrpcClient;
-
+    private final KafkaProducer kafkaProducer;
 
     PatientService(PatientRepository patientRepository,
-                   BillingServiceGrpcClient billingServiceGrpcClient
-                   )
+                   BillingServiceGrpcClient billingServiceGrpcClient,
+                   KafkaProducer kafkaProducer)
 
     {
         this.patientRepository = patientRepository;
         this.billingServiceGrpcClient = billingServiceGrpcClient;
-
+        this.kafkaProducer = kafkaProducer;
     }
 
     public List<PatientDTO> getPatients()
@@ -58,7 +58,7 @@ public class PatientService {
 
         billingServiceGrpcClient.createBillingAccount(newPatient.getId().toString(),newPatient.getName(),newPatient.getEmail());
 
-
+        kafkaProducer.sendEvent(newPatient);
 
         return PatientMapper.toPatientDTO(newPatient);
     }
