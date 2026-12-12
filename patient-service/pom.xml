@@ -110,7 +110,11 @@
             <scope>provided</scope>
         </dependency>
 
-
+        <!-- Source: https://mvnrepository.com/artifact/org.springframework.kafka/spring-kafka -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-kafka</artifactId>
+        </dependency>
 
     </dependencies>
 
