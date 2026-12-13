@@ -52,6 +52,18 @@ services:
     networks:
       - internal
 
+  api-gateway:
+    container_name: api-gateway
+    build: ./api-gateway
+    image: ashutoshdocker91/apigateway:latest
+    ports:
+      - "4004:4004"
+    depends_on:
+      patient-service:
+        condition: service_started
+    networks:
+      - internal
+
   kafka:
     image: apache/kafka:latest
     container_name: kafka-server
