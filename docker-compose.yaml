@@ -3,8 +3,8 @@ services:
     container_name: patient-service
     build: ./patient-service
     image: ashutoshdocker91/patient-service:latest
-    ports:
-      - "4000:4000"
+#    ports:
+#      - "4000:4000"
     environment:
 
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
