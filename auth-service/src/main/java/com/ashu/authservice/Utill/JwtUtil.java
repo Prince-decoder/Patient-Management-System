@@ -37,5 +37,17 @@ public class JwtUtil {
                 .compact();
     }
 
+    public void validateToken(String substring) {
+        try {
+            Jwts.parser().verifyWith((SecretKey) secretKey)
+                    .build()
+                    .parseSignedClaims(substring);
+        }catch (SignatureException e)
+        {
+            throw new JwtException("Invalid JWT signature");
+        }catch (JwtException e){
 
+            throw new JwtException("Invalid JWT token");
+        }
+    }
 }
