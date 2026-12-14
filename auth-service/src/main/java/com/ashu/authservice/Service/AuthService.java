@@ -38,5 +38,13 @@ public class AuthService {
         return token;
     }
 
-
+    public boolean validateToken(String substring) {
+        try {
+            jwtUtil.validateToken(substring);
+            return true;
+        }catch (JwtException e)
+        {
+            return false;
+        }
+    }
 }
