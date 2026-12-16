@@ -58,9 +58,33 @@ services:
     image: ashutoshdocker91/apigateway:latest
     ports:
       - "4004:4004"
+    environment:
+      AUTH_SERVICE_URL: http://auth-service:4005
     depends_on:
       patient-service:
         condition: service_started
+      auth-service:
+        condition: service_started
+    networks:
+      - internal
+
+  auth-service:
+    container_name: auth-service
+    build: ./auth-service
+    image: ashutoshdocker91/auth-service:latest
+#    ports:
+#      - "4005:4005"
+    environment:
+      JWT_SECRET: BpyYhUYFxHnEhK5I00y3TLDJz3qkhjFEpPdQ6pJsG6q
+      SPRING_DATASOURCE_URL: jdbc:postgresql://auth-service-db:5432/auth
+      SPRING_DATASOURCE_USERNAME: ashu
+      SPRING_DATASOURCE_PASSWORD: ashu
+      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+      SPRING_JPA_SHOW_SQL: "true"
+      SPRING_SQL_INIT_MODE: always
+    depends_on:
+      auth-service-db:
+        condition: service_healthy
     networks:
       - internal
 
@@ -104,8 +128,28 @@ services:
       timeout: 5s
       retries: 5
 
+  auth-service-db:
+    image: postgres:16
+    container_name: auth-service-db
+    ports:
+      - "5001:5432"
+    environment:
+      POSTGRES_DB: auth
+      POSTGRES_USER: ashu
+      POSTGRES_PASSWORD: ashu
+    volumes:
+      - auth-service-db:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ashu -d auth" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
 volumes:
   patient-service-db:
+  auth-service-db:
 
 networks:
   internal:
