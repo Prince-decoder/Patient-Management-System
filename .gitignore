@@ -25,3 +25,4 @@ replay_pid*
 
 #ignore .idea/
 .idea
+/integration-tests/src/main/java/com/ashu/Main.java
