@@ -1,200 +1,309 @@
 # Patient Management System
 
-A containerized, event-driven microservices architecture for managing patients, billing accounts, authentication, and analytics, built with **Java 25**, **Spring Boot 4.2.0**, **Spring Cloud Gateway**, **gRPC**, **Apache Kafka**, **Protocol Buffers**, and **PostgreSQL 16**.
+A containerized, multi-service **Patient Management System** built with **Java 25**, **Spring Boot 4.2.0**, **Spring Cloud Gateway (WebFlux)**, **gRPC + Protocol Buffers**, **Apache Kafka (KRaft mode)**, **JWT Authentication**, **PostgreSQL 16**, **Springdoc OpenAPI**, and **REST Assured** integration testing.
 
-This documentation is grounded in the codebase, Docker configuration, Git commit history (`c1854cd` → `ad0dded`), release tags (`v1.0.1` → `v2.0.0`), and GitHub pull requests ([PR #1](https://github.com/Prince-decoder/Patient-Management-System/pull/1), [PR #2](https://github.com/Prince-decoder/Patient-Management-System/pull/2)).
+Every technical detail in this document is verified directly against the repository source code, Maven build descriptors, Dockerfiles, Compose configuration, Git commit history (`c1854cd` → `ad0dded`), Git release tags (`v1.0.1` → `v2.0.0`), and GitHub Pull Requests ([PR #1](https://github.com/Prince-decoder/Patient-Management-System/pull/1), [PR #2](https://github.com/Prince-decoder/Patient-Management-System/pull/2)).
 
 ---
 
 ## Table of Contents
 
-1. [System Architecture](#system-architecture)
-2. [Tools & Technology Stack](#tools--technology-stack)
-3. [Service-by-Service Dependencies & Why They Are Used](#service-by-service-dependencies--why-they-are-used)
-4. [Spring OpenAPI / Swagger Documentation](#spring-openapi--swagger-documentation)
-5. [Inter-Service Communication Patterns](#inter-service-communication-patterns)
-6. [Apache Kafka Producer & Consumer Implementation](#apache-kafka-producer--consumer-implementation)
-7. [API Gateway](#api-gateway)
-8. [JWT Authentication (Generation & Validation)](#jwt-authentication-generation--validation)
-9. [Integration Testing with REST Assured](#integration-testing-with-rest-assured)
-10. [Detailed Service Breakdown](#detailed-service-breakdown)
-11. [Git & GitHub Evolution Timeline](#git--github-evolution-timeline)
-12. [Running the System](#running-the-system)
+1. [Architecture & Request Flow](#1-architecture--request-flow)
+2. [Tools, Runtimes & Infrastructure Stack](#2-tools-runtimes--infrastructure-stack)
+3. [Service Dependencies & Why Each Is Used](#3-service-dependencies--why-each-is-used)
+4. [Spring OpenAPI / Swagger Documentation](#4-spring-openapi--swagger-documentation)
+5. [Inter-Service Communication Mechanisms](#5-inter-service-communication-mechanisms)
+6. [Kafka Producer & Consumer Implementation](#6-kafka-producer--consumer-implementation)
+7. [API Gateway Configuration & Filtering](#7-api-gateway-configuration--filtering)
+8. [JWT Token Generation & Validation (`auth-service`)](#8-jwt-token-generation--validation-auth-service)
+9. [Endpoint Testing with REST Assured](#9-endpoint-testing-with-rest-assured)
+10. [Detailed Reference of Every Service & Container](#10-detailed-reference-of-every-service--container)
+11. [Git & GitHub Development History](#11-git--github-development-history)
+12. [Running & Verifying Locally](#12-running--verifying-locally)
 
 ---
 
-## System Architecture
+## 1. Architecture & Request Flow
+
+### Container & Network Topology
+
+All application services, databases, and the Kafka broker communicate over a shared Docker bridge network named `internal` defined in [`docker-compose.yaml`](docker-compose.yaml).
 
 ```mermaid
 flowchart LR
-    Client["Client / REST Assured Tests"] -->|HTTP :4004| GW["api-gateway (:4004)"]
-    GW -->|"POST /auth/** (StripPrefix=1)"| Auth["auth-service (:4005)"]
-    GW -->|"GET /validate (WebClient)"| Auth
-    GW -->|"JWT Filter + /api/patients/** (StripPrefix=1)"| Patient["patient-service (:4000)"]
-    Auth -->|JDBC :5432| AuthDB[("auth-service-db (Postgres 16)")]
-    Patient -->|JDBC :5432| PatientDB[("patient-service-db (Postgres 16)")]
-    Patient -->|"Synchronous gRPC :9001"| Billing["billing-service (HTTP :4001 / gRPC :9001)"]
-    Patient -->|"Async Protobuf byte[] (topic: patient)"| Kafka["Apache Kafka KRaft (:9092 / :9094)"]
-    Kafka -->|"@KafkaListener (group: analytics-service)"| Analytics["analytics-service (:4002)"]
+    Client["Client / REST Assured"] -->|"HTTP :4004"| GW["api-gateway (:4004)"]
+
+    GW -->|"POST /auth/** (StripPrefix=1)"| Auth["auth-service (:4005 internal)"]
+    GW -->|"GET /validate (WebClient + Bearer JWT)"| Auth
+    GW -->|"JwtValidation + /api/patients/** (StripPrefix=1)"| Patient["patient-service (:4000 internal)"]
+
+    Auth -->|"JDBC :5432"| AuthDB[("auth-service-db<br/>Postgres 16 (host :5001)")]
+    Patient -->|"JDBC :5432"| PatientDB[("patient-service-db<br/>Postgres 16 (host :5000)")]
+
+    Patient -->|"Synchronous gRPC :9001<br/>BillingService.CreateBillingAccount"| Billing["billing-service<br/>HTTP :4001 | gRPC :9001"]
+    Patient -->|"Async Protobuf byte[]<br/>Topic: patient"| Kafka["Apache Kafka KRaft<br/>internal :9092 | host :9094"]
+    Kafka -->|"@KafkaListener<br/>groupId: analytics-service"| Analytics["analytics-service (:4002)"]
 ```
 
-All services run inside a shared Docker bridge network named `internal`. In `docker-compose.yaml`, `patient-service` (`4000`) and `auth-service` (`4005`) have their host port bindings commented out so external traffic enters through `api-gateway` (`4004`).
+### End-to-End Request Sequence (`Login` → `Create Patient`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client / REST Assured
+    participant G as api-gateway (:4004)
+    participant A as auth-service (:4005)
+    participant P as patient-service (:4000)
+    participant DB as patient-service-db (:5432)
+    participant B as billing-service (:9001)
+    participant K as Kafka Broker (:9092)
+    participant AN as analytics-service (:4002)
+
+    C->>G: POST /auth/login {email, password}
+    G->>A: POST /login (StripPrefix=1, no JWT filter)
+    A->>A: BCrypt match & HMAC-SHA256 sign JWT (10h TTL)
+    A-->>C: 200 OK {token}
+
+    C->>G: POST /api/patients/add + Authorization: Bearer <token>
+    G->>A: WebClient GET /validate (Authorization header)
+    A-->>G: 200 OK (valid signature & non-expired)
+    G->>P: POST /patients/add (StripPrefix=1)
+    P->>DB: Check existsByEmail & save Patient (UUID + @CreationTimestamp)
+    P->>B: gRPC CreateBillingAccount(patientId, name, email)
+    B-->>P: BillingResponse(accountId="1234", status="ACTIVE")
+    P->>K: KafkaTemplate.send("patient", PatientEvent.toByteArray())
+    P-->>C: 202 Accepted (PatientDTO)
+    K-->>AN: @KafkaListener consumeEvent(byte[]) -> PatientEvent.parseFrom(...)
+```
 
 ---
 
-## Tools & Technology Stack
+## 2. Tools, Runtimes & Infrastructure Stack
 
-| Category | Tool / Technology | Version / Image | Role in Project |
+| Tool / Technology | Exact Version / Image | Where Used | Purpose in the System |
 | :--- | :--- | :--- | :--- |
-| **Language & Runtime** | Java / OpenJDK | Java 25 (build), `openjdk:28-ea-trixie` (runtime) | Core application runtime across all modules |
-| **Build Tool** | Apache Maven & Maven Wrapper | `mvnw`, `maven:4.0.0-rc-7-eclipse-temurin-25-noble` | Dependency management, Protobuf codegen, JAR packaging |
-| **Application Framework** | Spring Boot | `4.2.0` | Microservice foundation (WebMVC, JPA, Security, Kafka, gRPC) |
-| **API Gateway** | Spring Cloud Gateway (WebFlux) | `2026.0.0` | Reactive reverse proxy, routing, path rewriting, JWT filter |
-| **Databases** | PostgreSQL & H2 | `postgres:16`, H2 (in-memory for early local dev) | Persistent per-service storage for `patient-service` and `auth-service` |
-| **Synchronous RPC** | gRPC + Protocol Buffers | `spring-boot-starter-grpc-*`, `protobuf-maven-plugin` | Low-latency typed RPC between `patient-service` and `billing-service` |
-| **Event Streaming** | Apache Kafka (KRaft mode) | `apache/kafka:latest` | Brokerless-Zookeeper event streaming on topic `patient` |
-| **Serialization** | Protocol Buffers (`proto3`) | `com.google.protobuf:protobuf-java:4.36.2` | Compact binary schema for gRPC and Kafka `PatientEvent` payloads |
-| **Security & Auth** | Spring Security + JJWT | `io.jsonwebtoken:jjwt-*` `0.13.0`, BCrypt | Password hashing, HMAC-SHA JWT creation and signature verification |
-| **API Documentation** | Springdoc OpenAPI UI | `springdoc-openapi-starter-webmvc-ui:3.2.1` | Auto-generated OpenAPI 3 (`/v3/api-docs`) and Swagger UI |
-| **Boilerplate Reduction** | Project Lombok | Managed by Spring Boot BOM | `@Data`, `@Slf4j`, `@AllArgsConstructor`, `@NoArgsConstructor` |
-| **Integration Testing** | REST Assured + JUnit 5 + Surefire | `rest-assured:6.3.0`, `junit-jupiter:6.1.3`, `3.5.3` | End-to-end HTTP API tests through the API Gateway |
-| **Containerization** | Docker & Docker Compose | Multi-stage Dockerfiles, Compose v2 | Reproducible builds (`ashutoshdocker91/*`) and multi-container orchestration |
-| **VCS & Collaboration** | Git & GitHub | `Prince-decoder/Patient-Management-System` | Incremental feature commits, PR merges (`#1`, `#2`), release tags |
+| **Java** | `25` (`<java.version>25</java.version>`) | All 6 Maven modules | Source/target language compilation (also OpenJDK `25.0.5.1` verified in Surefire test reports) |
+| **Maven & Wrapper** | `./mvnw`, `maven:4.0.0-rc-7-eclipse-temurin-25-noble` | All services & Docker builder stage | Dependency resolution, Protobuf compilation, JAR packaging |
+| **Container Runtime JDK** | `openjdk:28-ea-trixie` | All 5 service `Dockerfile`s (`runner` stage) | Lightweight runtime image executing `java -jar app.jar` |
+| **Spring Boot** | `4.2.0` (`spring-boot-starter-parent`) | All 5 microservices | Core WebMVC, Data JPA, Validation, Security, Kafka, and native gRPC starters |
+| **Spring Cloud** | `2026.0.0` (`spring-cloud-dependencies`) | `api-gateway` | Reactive WebFlux API Gateway routing and filter pipeline |
+| **PostgreSQL** | `postgres:16` | `patient-service-db`, `auth-service-db` | Database-per-service persistence with Docker volumes and `pg_isready` healthchecks |
+| **H2 Database** | Managed by Spring Boot `4.2.0` | `patient-service`, `auth-service` | Used in initial local development (`37707a3`–`485b89e`) before switching to PostgreSQL (`55f1bc4`) |
+| **Apache Kafka** | `apache/kafka:latest` | `kafka-server` container | Single-node **KRaft** broker + controller (`broker,controller`, no Zookeeper) |
+| **gRPC & Protocol Buffers** | `proto3`, `protobuf-java:4.36.2`, `protobuf-maven-plugin` | `patient-service`, `billing-service`, `analytics-service` | Strongly-typed binary contracts for RPC (`BillingService`) and events (`PatientEvent`) |
+| **JJWT** | `io.jsonwebtoken:jjwt-*` `0.13.0` | `auth-service` | HMAC-SHA JWT token signing and signature/expiration parsing |
+| **Spring Security** | Managed by Spring Boot `4.2.0` | `auth-service` | HTTP security filter chain configuration and `BCryptPasswordEncoder` |
+| **Springdoc OpenAPI** | `springdoc-openapi-starter-webmvc-ui:3.2.1` | `patient-service`, `billing-service`, `auth-service` | OpenAPI 3 JSON generation (`/v3/api-docs`) and Swagger UI |
+| **Project Lombok** | Managed by Spring Boot `4.2.0` | All 5 microservices | Compile-time `@Data`, `@Slf4j`, `@AllArgsConstructor`, `@NoArgsConstructor` |
+| **REST Assured & JUnit** | `rest-assured:6.3.0`, `junit-jupiter:6.1.3` | `integration-tests` | HTTP integration test assertions through `api-gateway` (`http://localhost:4004/`) |
+| **Maven Surefire** | `3.5.3` | `integration-tests` | Executes JUnit Jupiter suites and produces test reports |
+| **Docker & Compose** | Multi-stage Dockerfiles + `docker-compose.yaml` | Root + all 5 services | Image builds (`ashutoshdocker91/*:latest`) and full-stack orchestration |
+| **Git & GitHub** | `Prince-decoder/Patient-Management-System` | Repository | Version control, PR merges (`#1`, `#2`), and release tags (`v1.0.1`–`v2.0.0`) |
+
+### Multi-Stage Docker Build Pattern
+All five service `Dockerfile`s ([`patient-service/Dockerfile`](patient-service/Dockerfile), [`billing-service/Dockerfile`](billing-service/Dockerfile), [`analytics-service/Dockerfile`](analytics-service/Dockerfile), [`auth-service/Dockerfile`](auth-service/Dockerfile), [`api-gateway/Dockerfile`](api-gateway/Dockerfile)) follow a two-stage build:
+1. **Builder stage (`maven:4.0.0-rc-7-eclipse-temurin-25-noble`)**: Copies `pom.xml`, caches dependencies via `RUN mvn dependency:go-offline -B`, copies `src`, and compiles + packages via `RUN mvn clean package -DskipTests`. Each POM sets `<finalName>` (e.g., `patient-service.jar`) so the output filename is deterministic.
+2. **Runner stage (`openjdk:28-ea-trixie`)**: Copies only the packaged JAR into `app.jar`, exposes the service port(s), and runs `ENTRYPOINT ["java","-jar","app.jar"]`.
 
 ---
 
-## Service-by-Service Dependencies & Why They Are Used
+## 3. Service Dependencies & Why Each Is Used
 
-### 1. `patient-service` ([pom.xml](patient-service/pom.xml))
-- **`spring-boot-starter-webmvc`**: Exposes REST endpoints under `/patients` for CRUD operations.
-- **`spring-boot-starter-data-jpa`**: Object-relational mapping (`Patient` entity) and repository queries (`existsByEmail`, `existsByEmailAndIdNot`).
-- **`spring-boot-starter-validation`**: Enforces Jakarta Bean Validation (`@NotBlank`, `@Email`, `@Size`) on `PatientRequestDTO`.
-- **`postgresql` (`runtime`)**: Production JDBC driver (switched from H2 in commit `55f1bc4`).
-- **`h2` & `spring-boot-h2console`**: Initially added in commit `37707a3` for rapid in-memory local testing before migrating to PostgreSQL.
-- **`spring-boot-devtools`**: Hot reload during local development.
-- **`lombok`**: Reduces boilerplate getters/setters/constructors and provides `@Slf4j` logging.
-- **`springdoc-openapi-starter-webmvc-ui` (`3.2.1`)**: Generates OpenAPI 3 specs and Swagger UI (commit `7969c5a`).
-- **`spring-boot-starter-grpc-client` & `spring-boot-starter-grpc-server`**: Enables gRPC support; the client starter provides Netty/gRPC runtime classes used by `BillingServiceGrpcClient` (commit `d56e388`).
-- **`org.apache.tomcat:annotations-api` (`6.0.53`, `provided`)**: Required for `@Generated` annotations emitted by gRPC/Protobuf code generation.
-- **`spring-boot-starter-kafka`**: Provides `KafkaTemplate` for publishing binary `PatientEvent` messages (commit `293fc3c`).
-- **`protobuf-maven-plugin` (`io.github.ascopes`)**: Compiles `billing_service.proto` and `patient_event.proto` into Java classes during `mvn compile`.
+### `patient-service` ([`patient-service/pom.xml`](patient-service/pom.xml))
 
-### 2. `billing-service` ([pom.xml](billing-service/pom.xml))
-- **`spring-boot-starter-webmvc`**: Provides HTTP server infrastructure on port `4001`.
-- **`springdoc-openapi-starter-webmvc-ui` (`3.2.1`)**: Enables OpenAPI documentation support on the HTTP port.
-- **`spring-boot-starter-grpc-server`**: Native Spring Boot 4.2.0 gRPC server starter that exposes `@GrpcService` beans on port `9001` (commits `f05c34c`, `1d89ae8`).
-- **`org.apache.tomcat:annotations-api` (`6.0.53`, `provided`)**: Supports generated gRPC stub annotations.
-- **`postgresql` (`runtime`)** & **`lombok`**: Present for database connectivity and `@Slf4j` logging.
-- **`protobuf-maven-plugin`**: Generates `BillingServiceGrpc` and `BillingRequest`/`BillingResponse` classes from `billing_service.proto`.
+| Dependency / Plugin | Group & Artifact | Why It Is Used |
+| :--- | :--- | :--- |
+| Web MVC | `org.springframework.boot:spring-boot-starter-webmvc` | Exposes REST endpoints under `/patients` (`PatientController`) |
+| Spring Data JPA | `org.springframework.boot:spring-boot-starter-data-jpa` | ORM mapping for `Patient` entity and derived queries (`existsByEmail`, `existsByEmailAndIdNot`) |
+| Bean Validation | `org.springframework.boot:spring-boot-starter-validation` | Validates `PatientRequestDTO` fields (`@NotBlank`, `@Email`, `@Size`) with `@Valid` |
+| PostgreSQL Driver | `org.postgresql:postgresql` (`runtime`) | Connects to `patient-service-db` (`jdbc:postgresql://patient-service-db:5432/db`); replaced H2 in commit `55f1bc4` |
+| H2 & H2 Console | `com.h2database:h2`, `spring-boot-h2console` | Added in commit `37707a3` for early in-memory local testing before Postgres migration |
+| DevTools | `org.springframework.boot:spring-boot-devtools` (`optional`) | Fast restarts during local development |
+| Lombok | `org.projectlombok:lombok` (`optional` + `annotationProcessorPaths`) | Generates getters/setters/constructors and `@Slf4j` in `GlobalExceptionHandler` and `KafkaProducer` |
+| OpenAPI UI | `org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1` | Generates `/v3/api-docs` and Swagger UI for Patient endpoints (commit `7969c5a`) |
+| gRPC Client & Server | `spring-boot-starter-grpc-client`, `spring-boot-starter-grpc-server` | Supplies gRPC/Netty client channel & stub classes used by `BillingServiceGrpcClient` (commit `d56e388`) |
+| Annotations API | `org.apache.tomcat:annotations-api:6.0.53` (`provided`) | Provides `javax.annotation.Generated` needed by Protobuf/gRPC generated code |
+| Spring Kafka | `org.springframework.boot:spring-boot-starter-kafka` | Provides `KafkaTemplate<String, byte[]>` for `KafkaProducer` (commit `293fc3c`) |
+| Test Starters | `spring-boot-starter-{data-jpa,validation,webmvc}-test` (`test`) | Spring Boot test slices |
+| Protobuf Plugin | `io.github.ascopes:protobuf-maven-plugin` | Compiles `billing_service.proto` and `patient_event.proto` into Java classes during Maven `compile` |
 
-### 3. `analytics-service` ([pom.xml](analytics-service/pom.xml))
-- **`spring-boot-starter-kafka`**: Provides `@KafkaListener` and consumer container infrastructure to read from Kafka topic `patient` (commit `0cfe13b`).
-- **`com.google.protobuf:protobuf-java` (`4.36.2`)**: Deserializes incoming `byte[]` payloads back into `PatientEvent` objects via `PatientEvent.parseFrom(event)` (commit `5221440`).
-- **`spring-boot-starter-webmvc`**: Runs the service web context on port `4002`.
-- **`lombok`**: Provides `@Slf4j` for logging consumed patient events.
-- **`protobuf-maven-plugin`**: Compiles `patient_event.proto` into `patient.events.PatientEvent`.
+### `billing-service` ([`billing-service/pom.xml`](billing-service/pom.xml))
 
-### 4. `auth-service` ([pom.xml](auth-service/pom.xml))
-- **`spring-boot-starter-security`**: Configures `SecurityFilterChain` and provides `BCryptPasswordEncoder` for password verification (commit `ad573e1`).
-- **`io.jsonwebtoken:jjwt-api`, `jjwt-impl`, `jjwt-jackson` (`0.13.0`)**: Generates, signs, and parses HMAC-SHA JWT tokens (`JwtUtil`).
-- **`spring-boot-starter-data-jpa`**, **`postgresql`**, **`h2`**, **`spring-boot-h2console`**: Persists and queries `User` entities in the `users` table (`auth` database).
-- **`spring-boot-starter-webmvc`**: Exposes `/login` and `/validate` REST endpoints on port `4005`.
-- **`springdoc-openapi-starter-webmvc-ui` (`3.2.1`)**: Exposes `/v3/api-docs` for authentication endpoints.
-- **`lombok`**: Reduces boilerplate in `User`, `LoginRequestDTO`, and `LoginResponseDTO`.
+| Dependency / Plugin | Group & Artifact | Why It Is Used |
+| :--- | :--- | :--- |
+| Web MVC | `org.springframework.boot:spring-boot-starter-webmvc` | Runs HTTP web context on port `4001` |
+| OpenAPI UI | `org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1` | OpenAPI documentation support on port `4001` |
+| Native gRPC Server | `org.springframework.boot:spring-boot-starter-grpc-server` | Exposes `@GrpcService` (`BillingGrpcService`) on port `9001` |
+| Annotations API | `org.apache.tomcat:annotations-api:6.0.53` (`provided`) | Compilation support for `@Generated` in gRPC generated stubs |
+| PostgreSQL Driver | `org.postgresql:postgresql` (`runtime`) | Included in base service dependencies for future persistence |
+| Lombok | `org.projectlombok:lombok` (`optional` + `annotationProcessorPaths`) | `@Slf4j` logging in `BillingGrpcService` |
+| WebMVC Test | `org.springframework.boot:spring-boot-starter-webmvc-test` (`test`) | Context smoke testing |
+| Protobuf Plugin | `io.github.ascopes:protobuf-maven-plugin` | Generates `BillingServiceGrpc`, `BillingRequest`, and `BillingResponse` from `billing_service.proto` |
 
-### 5. `api-gateway` ([pom.xml](api-gateway/pom.xml))
-- **`spring-cloud-starter-gateway-server-webflux`** (Spring Cloud `2026.0.0`): Non-blocking reactive API gateway for routing, `StripPrefix`, `RewritePath`, and custom `GatewayFilterFactory` execution (commit `4c29fd1`).
-- **`spring-boot-starter-webclient`**: Provides reactive `WebClient` inside `JwtValidationGatewayFilterFactory` to call `auth-service` `/validate` asynchronously (commit `1d77384`).
-- **`reactor-test` & `spring-boot-starter-test` (`test`)**: Reactive testing support.
+> **Git History Note (`1d89ae8`):** Initially (commit `f05c34c`), `billing-service` declared third-party `net.devh:grpc-spring-boot-starter:3.1.0.RELEASE` alongside explicit `io.grpc:grpc-netty-shaded:1.86.0`, `grpc-protobuf:1.86.0`, `grpc-stub:1.86.0`, and `protobuf-java:4.36.2`. In commit `1d89ae8`, these were replaced by Spring Boot `4.2.0`'s native BOM-managed `spring-boot-starter-grpc-server` and `io.github.ascopes:protobuf-maven-plugin` so proto classes regenerate automatically on every build.
 
-### 6. `integration-tests` ([pom.xml](integration-tests/pom.xml))
-- **`io.rest-assured:rest-assured` (`6.3.0`, managed via `rest-assured-bom`)**: Fluent HTTP client/assertion DSL for testing API Gateway routes end-to-end (commit `023f775`).
-- **`org.junit.jupiter:junit-jupiter` (`6.1.3`)**: JUnit 5/6 test runner annotations (`@BeforeAll`, `@Test`).
-- **`maven-surefire-plugin` (`3.5.3`)**: Executes integration tests and generates XML/text test reports.
+### `analytics-service` ([`analytics-service/pom.xml`](analytics-service/pom.xml))
+
+| Dependency / Plugin | Group & Artifact | Why It Is Used |
+| :--- | :--- | :--- |
+| Spring Kafka | `org.springframework.boot:spring-boot-starter-kafka` | Enables `@KafkaListener` in `KafkaConsumer` to consume topic `patient` (commit `0cfe13b`) |
+| Protobuf Runtime | `com.google.protobuf:protobuf-java:4.36.2` | Provides `PatientEvent.parseFrom(byte[])` and `InvalidProtocolBufferException` (commit `5221440`) |
+| Web MVC | `org.springframework.boot:spring-boot-starter-webmvc` | Hosts Spring Boot web application on port `4002` |
+| Lombok | `org.projectlombok:lombok` (`optional` + `annotationProcessorPaths`) | `@Slf4j` logging in `KafkaConsumer` |
+| Test Starters | `spring-boot-starter-{kafka,webmvc}-test` (`test`) | Application context and Kafka test support |
+| Protobuf Plugin | `io.github.ascopes:protobuf-maven-plugin` | Compiles `patient_event.proto` into `patient.events.PatientEvent` |
+
+### `auth-service` ([`auth-service/pom.xml`](auth-service/pom.xml))
+
+| Dependency / Plugin | Group & Artifact | Why It Is Used |
+| :--- | :--- | :--- |
+| Spring Security | `org.springframework.boot:spring-boot-starter-security` | Configures `SecurityFilterChain` and `BCryptPasswordEncoder` (commit `ad573e1`) |
+| JJWT (`api`, `impl`, `jackson`) | `io.jsonwebtoken:jjwt-{api,impl,jackson}:0.13.0` | Signs and validates HMAC-SHA JWT tokens in `JwtUtil`; `impl` and `jackson` are `runtime` scoped |
+| Spring Data JPA | `org.springframework.boot:spring-boot-starter-data-jpa` | Maps `User` entity to `users` table and powers `UserRepository.findByEmail` |
+| PostgreSQL Driver | `org.postgresql:postgresql` (`runtime`) | Connects to `auth-service-db` (`jdbc:postgresql://auth-service-db:5432/auth`) |
+| H2 & H2 Console | `com.h2database:h2` (`runtime`), `spring-boot-h2console` | Optional local in-memory database and web console |
+| Web MVC | `org.springframework.boot:spring-boot-starter-webmvc` | Exposes `POST /login` and `GET /validate` on port `4005` |
+| OpenAPI UI | `org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1` | Exposes `/v3/api-docs` and Swagger UI for auth endpoints |
+| Lombok | `org.projectlombok:lombok` (`optional` + `annotationProcessorPaths`) | `@Data`, `@NoArgsConstructor`, `@AllArgsConstructor` on `User`, `LoginRequestDTO`, `LoginResponseDTO` |
+| Test Starters | `spring-boot-starter-{data-jpa,security,webmvc}-test` (`test`) | Test dependencies (starter test class was removed in `1fe5346`) |
+
+### `api-gateway` ([`api-gateway/pom.xml`](api-gateway/pom.xml))
+
+| Dependency / Plugin | Group & Artifact | Why It Is Used |
+| :--- | :--- | :--- |
+| Gateway Server WebFlux | `org.springframework.cloud:spring-cloud-starter-gateway-server-webflux` | Non-blocking reactive API gateway (`spring-cloud.version: 2026.0.0`) added in `4c29fd1` |
+| WebClient | `org.springframework.boot:spring-boot-starter-webclient` | Reactive HTTP client used by `JwtValidationGatewayFilterFactory` to call `auth-service` `/validate` (commit `1d77384`) |
+| Test Starters | `spring-boot-starter-test`, `io.projectreactor:reactor-test` (`test`) | Reactive unit testing support |
+
+### `integration-tests` ([`integration-tests/pom.xml`](integration-tests/pom.xml))
+
+| Dependency / Plugin | Group & Artifact | Why It Is Used |
+| :--- | :--- | :--- |
+| REST Assured | `io.rest-assured:rest-assured` (via `rest-assured-bom:6.3.0`, `test`) | Fluent `given().when().then()` HTTP client and Hamcrest response assertions (commit `023f775`) |
+| JUnit Jupiter | `org.junit.jupiter:junit-jupiter:6.1.3` (`test`) | Provides `@BeforeAll` and `@Test` lifecycle |
+| Surefire Plugin | `org.apache.maven.plugins:maven-surefire-plugin:3.5.3` | Discovers and runs `*Test.java` suites and emits XML/TXT reports |
 
 ---
 
-## Spring OpenAPI / Swagger Documentation
+## 4. Spring OpenAPI / Swagger Documentation
 
-OpenAPI documentation is enabled via `springdoc-openapi-starter-webmvc-ui` (`3.2.1`) in `patient-service`, `auth-service`, and `billing-service`.
+OpenAPI 3 documentation is powered by `org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1` across `patient-service`, `auth-service`, and `billing-service`.
 
-- **Controller Annotations**:
-  - [`PatientController.java`](patient-service/src/main/java/com/ashu/patientservice/Controller/PatientController.java) is annotated with `@Tag(name = "Patient", description = "API for managing Patients")` and each endpoint carries `@Operation(summary = ...)`:
-    - `GET /patients/findAll` — `"get all patients"`
-    - `POST /patients/add` — `"adding patient"`
-    - `PUT /patients/{id}/update` — `"updating the patient details"`
-    - `DELETE /patients/{id}/delete` — `"deleting patients"`
-  - [`AuthController.java`](auth-service/src/main/java/com/ashu/authservice/Controller/AuthController.java) documents its endpoints with `@Operation`:
-    - `POST /login` — `"for generation of tokken"`
-    - `GET /validate` — `"Validate token"`
+### Controller Annotations
 
-- **Exposing API Docs Through the API Gateway**:
-  In [`api-gateway/src/main/resources/application.yml`](api-gateway/src/main/resources/application.yml) (commits `17f7361` and `9ef36f4`), `RewritePath` filters map gateway URLs directly to each service's `/v3/api-docs` JSON specification without requiring a JWT token:
-  - `GET http://localhost:4004/api-docs/patients` → rewrites to `http://patient-service:4000/v3/api-docs`
-  - `GET http://localhost:4004/api-docs/auth` → rewrites to `http://auth-service:4005/v3/api-docs`
+1. **`patient-service`** — [`PatientController.java`](patient-service/src/main/java/com/ashu/patientservice/Controller/PatientController.java) (commit `c6546d1`):
+   - Class-level `@Tag(name = "Patient", description = "API for managing Patients")`
+   - Endpoint-level `@Operation` summaries:
+     - `@GetMapping("findAll")` → `@Operation(summary = "get all patients")`
+     - `@PostMapping("add")` → `@Operation(summary = "adding patient")`
+     - `@PutMapping("{id}/update")` → `@Operation(summary = "updating the patient details")`
+     - `@DeleteMapping("{id}/delete")` → `@Operation(summary = "deleting patients")`
+2. **`auth-service`** — [`AuthController.java`](auth-service/src/main/java/com/ashu/authservice/Controller/AuthController.java):
+   - `@PostMapping("/login")` → `@Operation(summary = "for generation of tokken")`
+   - `@GetMapping("/validate")` → `@Operation(summary = "Validate token")`
+
+### Gateway Routing for OpenAPI Docs
+
+Because `patient-service` (`4000`) and `auth-service` (`4005`) are not exposed to the host in `docker-compose.yaml`, `api-gateway` exposes dedicated unauthenticated rewrite routes in [`api-gateway/src/main/resources/application.yml`](api-gateway/src/main/resources/application.yml):
+
+- **Patient API Docs** (commit `17f7361`):
+  - Gateway URL: `GET http://localhost:4004/api-docs/patients`
+  - Filter: `RewritePath=/api-docs/patients,/v3/api-docs` → proxies to `http://patient-service:4000/v3/api-docs`
+- **Auth API Docs** (commit `9ef36f4`):
+  - Gateway URL: `GET http://localhost:4004/api-docs/auth`
+  - Filter: `RewritePath= /api-docs/auth,/v3/api-docs` → proxies to `http://auth-service:4005/v3/api-docs`
 
 ---
 
-## Inter-Service Communication Patterns
+## 5. Inter-Service Communication Mechanisms
 
-This project implements **three distinct inter-service communication mechanisms** depending on whether the interaction is low-latency synchronous RPC, decoupled asynchronous event streaming, or reactive HTTP gateway verification:
+The architecture intentionally pairs **three communication styles** based on latency, coupling, and consistency requirements:
 
-### 1. Synchronous gRPC + Protocol Buffers (`patient-service` → `billing-service`)
-Used when creating a patient requires immediately creating a corresponding billing account before returning the response.
+| Communication Path | Mechanism | Protocol / Format | Sync vs Async | Coupling |
+| :--- | :--- | :--- | :--- | :--- |
+| `patient-service` → `billing-service` | gRPC Blocking Stub (`9001`) | HTTP/2 + Protobuf (`BillingService`) | Synchronous | Tight request/response RPC |
+| `patient-service` → `analytics-service` | Apache Kafka (`9092`) | TCP binary + Protobuf (`PatientEvent`) | Asynchronous | Loose pub/sub via topic `patient` |
+| `api-gateway` → `auth-service` | Spring WebFlux `WebClient` (`4005`) | HTTP/1.1 (`GET /validate`) | Synchronous (non-blocking I/O) | Gateway filter delegation |
+| `api-gateway` → `patient-service` / `auth-service` | Spring Cloud Gateway Routing | HTTP reverse proxy (`StripPrefix=1`) | Synchronous (non-blocking I/O) | Edge routing |
 
-1. **Proto Contract** ([`billing_service.proto`](billing-service/src/main/proto/billing_service.proto), mirrored in [`patient-service`](patient-service/src/main/proto/billing_service.proto) in commit `7676361`):
+### Synchronous gRPC Implementation (`patient-service` ↔ `billing-service`)
+
+1. **Shared `.proto` Contract**:
+   Both [`billing-service/src/main/proto/billing_service.proto`](billing-service/src/main/proto/billing_service.proto) (commit `4735f23`) and [`patient-service/src/main/proto/billing_service.proto`](patient-service/src/main/proto/billing_service.proto) (commit `7676361`) define the identical schema:
    ```proto
-   syntax = "proto3";
-   option java_multiple_files = true;
-   option java_package = "billing";
+   syntax= "proto3";
 
-   service BillingService {
+   option java_multiple_files = true;
+   option  java_package = "billing";
+
+   service BillingService{
      rpc CreateBillingAccount (BillingRequest) returns (BillingResponse);
    }
 
-   message BillingRequest {
-     string patientId = 1;
-     string name = 2;
-     string email = 3;
+   message BillingRequest{
+     string patientId= 1;
+     string name=2;
+     string email=3;
    }
 
-   message BillingResponse {
-     string accountId = 1;
-     string status = 2;
+   message BillingResponse{
+     string accountId=1;
+     string status=2;
    }
    ```
-2. **gRPC Server** ([`BillingGrpcService.java`](billing-service/src/main/java/com/ashu/billingservice/grpc/BillingGrpcService.java)):
-   - Annotated with `@GrpcService` (`org.springframework.grpc.server.service.GrpcService`), extending `BillingServiceGrpc.BillingServiceImplBase`.
-   - Listens on port `9001` (`spring.grpc.server.port=9001`).
-   - Overrides `createBillingAccount(...)`, logs the incoming `BillingRequest`, builds `BillingResponse` (`accountId = "1234"`, `status = "ACTIVE"`), and sends it via `responseObserver.onNext(response)` + `responseObserver.onCompleted()`.
-3. **gRPC Client** ([`BillingServiceGrpcClient.java`](patient-service/src/main/java/com/ashu/patientservice/grpc/BillingServiceGrpcClient.java)):
-   - Reads `${billing.service.address:localhost}` and `${billing.service.grpc.port:9001}` (overridden in Docker Compose via `BILLING_SERVICE_ADDRESS=billing-service` and `BILLING_SERVICE_GRPC_PORT=9001`).
-   - Initializes a `ManagedChannel` with `.usePlaintext().build()` and creates a `BillingServiceGrpc.BillingServiceBlockingStub`.
-   - Called synchronously inside `PatientService.setPatient(...)` immediately after saving the `Patient` to PostgreSQL.
+   Running `mvn compile` invokes `io.github.ascopes:protobuf-maven-plugin` to generate `billing.BillingServiceGrpc`, `billing.BillingRequest`, and `billing.BillingResponse`.
 
-### 2. Asynchronous Event Streaming via Apache Kafka (`patient-service` → `analytics-service`)
-Used to broadcast `Patient_Created` domain events without coupling `patient-service` to downstream analytics consumers. Details are in the [Kafka section](#apache-kafka-producer--consumer-implementation) below.
+2. **Server Side (`billing-service`)**:
+   - [`billing-service/src/main/resources/application.properties`](billing-service/src/main/resources/application.properties) binds HTTP to `4001` and the gRPC server to `spring.grpc.server.port=9001` (commit `67b3861`).
+   - [`BillingGrpcService.java`](billing-service/src/main/java/com/ashu/billingservice/grpc/BillingGrpcService.java) (commit `5db9090`) is annotated with `@GrpcService` and extends `BillingServiceGrpc.BillingServiceImplBase`:
+     - Overrides `createBillingAccount(BillingRequest billingRequest, StreamObserver<BillingResponse> responseObserver)`.
+     - Logs the incoming request, constructs `BillingResponse` (`accountId = "1234"`, `status = "ACTIVE"`), emits the response via `responseObserver.onNext(response)`, and closes the stream via `responseObserver.onCompleted()`.
 
-### 3. Reactive HTTP via `WebClient` (`api-gateway` → `auth-service`)
-Used on every protected API Gateway request: [`JwtValidationGatewayFilterFactory`](api-gateway/src/main/java/com/ashu/apigateway/filter/JwtValidationGatewayFilterFactory.java) injects `WebClient.Builder` configured with `${auth.service.url}` (`AUTH_SERVICE_URL=http://auth-service:4005`) and performs a non-blocking `GET /validate` call with the client's `Authorization` header before routing to `patient-service`.
+3. **Client Side (`patient-service`)**:
+   - [`BillingServiceGrpcClient.java`](patient-service/src/main/java/com/ashu/patientservice/grpc/BillingServiceGrpcClient.java) (commit `11844d2`) injects:
+     - `@Value("${billing.service.address:localhost}") String serverAddress`
+     - `@Value("${billing.service.grpc.port:9001}") int serverPort`
+     - In Docker Compose, these are overridden by `BILLING_SERVICE_ADDRESS: billing-service` and `BILLING_SERVICE_GRPC_PORT: 9001` (commit `b7b6af6`).
+   - Opens a `ManagedChannel` using `ManagedChannelBuilder.forAddress(serverAddress, serverPort).usePlaintext().build()` and initializes `BillingServiceGrpc.newBlockingStub(managedChannel)`.
+   - `createBillingAccount(String patientId, String name, String email)` builds a `BillingRequest`, executes `blockingStub.createBillingAccount(request)`, logs the response, and returns `BillingResponse`.
+   - Invoked synchronously inside [`PatientService.setPatient(...)`](patient-service/src/main/java/com/ashu/patientservice/Service/PatientService.java#L52-L64) immediately after saving the `Patient` entity (commit `b13c2d2`).
+
+### Reactive HTTP Client (`api-gateway` → `auth-service`)
+
+[`JwtValidationGatewayFilterFactory.java`](api-gateway/src/main/java/com/ashu/apigateway/filter/JwtValidationGatewayFilterFactory.java) constructs a `WebClient` with `.baseUrl(authServiceUrl)` (injected via `@Value("${auth.service.url}")`, set to `http://auth-service:4005` in `docker-compose.yaml`) and executes:
+```java
+return webClient.get()
+        .uri("validate")
+        .header(HttpHeaders.AUTHORIZATION, token)
+        .retrieve()
+        .toBodilessEntity()
+        .then(chain.filter(exchange));
+```
+If `auth-service` responds with `200 OK`, the filter chain proceeds to `patient-service`. If `auth-service` responds with `401 Unauthorized`, `WebClientResponseException.Unauthorized` is intercepted by [`JwtValidationException.java`](api-gateway/src/main/java/com/ashu/apigateway/Exception/JwtValidationException.java).
 
 ---
 
-## Apache Kafka Producer & Consumer Implementation
+## 6. Kafka Producer & Consumer Implementation
 
-### Broker Configuration ([`docker-compose.yaml`](docker-compose.yaml))
-Kafka runs using `apache/kafka:latest` in **KRaft mode** (`KAFKA_PROCESS_ROLES: broker,controller`, `KAFKA_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093`), eliminating the need for Zookeeper:
-- **Internal Docker listener**: `PLAINTEXT://kafka:9092` (used by `patient-service` and `analytics-service` inside the `internal` network).
-- **External host listener**: `EXTERNAL://localhost:9094` (configured in `patient-service/src/main/resources/application.properties` for local runs).
+### Kafka KRaft Broker Setup ([`docker-compose.yaml`](docker-compose.yaml#L91-L110))
 
-### Shared Protobuf Event Schema
-Both [`patient-service`](patient-service/src/main/proto/patient_event.proto) and [`analytics-service`](analytics-service/src/main/proto/patient_event.proto) define `patient_event.proto`:
+Kafka runs via `apache/kafka:latest` (container name `kafka-server`) in **KRaft mode** (combined broker + controller, no Zookeeper):
+- `KAFKA_NODE_ID: 0`, `KAFKA_PROCESS_ROLES: broker,controller`, `KAFKA_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093`, `KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER`
+- **Listeners**:
+  - `PLAINTEXT://kafka:9092` — internal Docker network traffic (`patient-service` and `analytics-service`)
+  - `EXTERNAL://localhost:9094` — host-machine traffic (configured in `patient-service/src/main/resources/application.properties` for local execution)
+- Single-node replication settings: `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1`, `KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1`, `KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1`, `KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0`.
+
+### Protobuf Event Contract (`patient_event.proto`)
+
+Identical schemas live in [`patient-service/src/main/proto/patient_event.proto`](patient-service/src/main/proto/patient_event.proto) (commit `bffe332`) and [`analytics-service/src/main/proto/patient_event.proto`](analytics-service/src/main/proto/patient_event.proto) (commit `6df04ab`):
 ```proto
 syntax = "proto3";
-package patient.events;
-option java_multiple_files = true;
 
-message PatientEvent {
+package patient.events;
+option java_multiple_files= true;
+
+message PatientEvent{
   string patientId = 1;
   string name = 2;
   string email = 3;
@@ -203,207 +312,243 @@ message PatientEvent {
 ```
 
 ### Producer (`patient-service`)
-- **Configuration** (`application.properties` / `docker-compose.yaml`):
-  - `spring.kafka.producer.key-serializer=org.apache.kafka.common.serialization.StringSerializer`
-  - `spring.kafka.producer.value-serializer=org.apache.kafka.common.serialization.ByteArraySerializer`
-  - `SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092` (in Docker Compose)
-- **Implementation** ([`KafkaProducer.java`](patient-service/src/main/java/com/ashu/patientservice/kafka/KafkaProducer.java)):
+
+- **Properties** ([`patient-service/src/main/resources/application.properties`](patient-service/src/main/resources/application.properties#L20-L22), commit `54f29f4`):
+  - `spring.kafka.bootstrap-servers=localhost:9094` (overridden in Docker Compose by `SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092`)
+  - `spring.kafka.producer.key-serializer= org.apache.kafka.common.serialization.StringSerializer`
+  - `spring.kafka.producer.value-serializer= org.apache.kafka.common.serialization.ByteArraySerializer`
+- **Code** ([`KafkaProducer.java`](patient-service/src/main/java/com/ashu/patientservice/kafka/KafkaProducer.java), commit `cb1d01b`):
   - Constructor-injects `KafkaTemplate<String, byte[]>`.
-  - `sendEvent(Patient patient)` builds a `PatientEvent` (`patientId`, `name`, `email`, `eventType = "Patient_Created"`) and sends `event.toByteArray()` to topic `"patient"`.
-  - Triggered in `PatientService.setPatient(...)` after persisting the patient and creating the gRPC billing account (commit `657c3a9`).
+  - `sendEvent(Patient patient)` constructs `PatientEvent` with `patientId`, `name`, `email`, and `eventType = "Patient_Created"`.
+  - Calls `kafkaTemplate.send("patient", event.toByteArray())` inside a `try/catch` block (logging `"Error sending event : {}"` on failure).
+  - Triggered at the end of `PatientService.setPatient(...)` after DB save and gRPC billing account creation (commit `657c3a9`).
 
 ### Consumer (`analytics-service`)
-- **Configuration** (`application.properties` / `docker-compose.yaml`):
-  - `spring.kafka.consumer.key-deserializer=org.apache.kafka.common.serialization.StringDeserializer`
-  - `spring.kafka.consumer.value-deserializer=org.apache.kafka.common.serialization.ByteArrayDeserializer`
-  - `SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092` (in Docker Compose)
-- **Implementation** ([`KafkaConsumer.java`](analytics-service/src/main/java/com/ashu/analyticsservice/Kafka/KafkaConsumer.java)):
-  - Uses `@KafkaListener(topics = "patient", groupId = "analytics-service")`.
-  - Parses incoming `byte[]` payloads via `PatientEvent.parseFrom(event)` and logs `PatientId`, `PatientName`, `PatientEmail`, and `EventType` (handling `InvalidProtocolBufferException`).
+
+- **Properties** ([`analytics-service/src/main/resources/application.properties`](analytics-service/src/main/resources/application.properties#L5-L7), commit `4c6410e`):
+  - `spring.kafka.bootstrap-servers= localhost:9092` (also passed as `SPRING_KAFKA_BOOTSTRAP_SERVERS : kafka:9092` in Docker Compose)
+  - `spring.kafka.consumer.key-deserializer= org.apache.kafka.common.serialization.StringDeserializer`
+  - `spring.kafka.consumer.value-deserializer= org.apache.kafka.common.serialization.ByteArrayDeserializer`
+- **Code** ([`KafkaConsumer.java`](analytics-service/src/main/java/com/ashu/analyticsservice/Kafka/KafkaConsumer.java), commit `d704579`):
+  - `@KafkaListener(topics="patient", groupId = "analytics-service")` on `consumeEvent(byte[] event)`.
+  - Deserializes the raw byte array using `PatientEvent.parseFrom(event)`.
+  - Logs `[PatientId=..., PatientName=..., PatientEmail=..., EventType=...]` via SLF4J, catching `InvalidProtocolBufferException`.
 
 ---
 
-## API Gateway
+## 7. API Gateway Configuration & Filtering
 
-`api-gateway` runs on port **`4004`** using `spring-cloud-starter-gateway-server-webflux`.
+`api-gateway` runs on port `4004` using Spring Cloud Gateway Server WebFlux (converted from `.properties` to `.yml` in commit `459cc59`).
 
-### Route Configuration ([`application.yml`](api-gateway/src/main/resources/application.yml))
+### Routes ([`api-gateway/src/main/resources/application.yml`](api-gateway/src/main/resources/application.yml))
 
-| Route ID | Incoming Path Predicate | Target Service URI | Filters Applied | Auth Required |
+| Route ID | Predicate | Downstream URI | Filters | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| `auth-service-route` | `/auth/**` | `http://auth-service:4005` | `StripPrefix=1` | No (issues/validates tokens) |
-| `patient-service-route` | `/api/patients/**` | `http://patient-service:4000` | `StripPrefix=1`, `JwtValidation` | Yes (`Bearer <token>`) |
-| `api-docs-patient-route` | `/api-docs/patients` | `http://patient-service:4000` | `RewritePath=/api-docs/patients,/v3/api-docs` | No |
-| `api-docs-auth-route` | `/api-docs/auth` | `http://auth-service:4005` | `RewritePath= /api-docs/auth,/v3/api-docs` | No |
+| `auth-service-route` | `Path=/auth/**` | `http://auth-service:4005` | `StripPrefix=1` | Routes `/auth/login` → `/login` and `/auth/validate` → `/validate` without requiring a token beforehand (commit `9ef36f4`) |
+| `patient-service-route` | `Path=/api/patients/**` | `http://patient-service:4000` | `StripPrefix=1`, `JwtValidation` | Strips `/api` (`/api/patients/**` → `/patients/**`) and enforces JWT validation before forwarding |
+| `api-docs-patient-route` | `Path=/api-docs/patients` | `http://patient-service:4000` | `RewritePath=/api-docs/patients,/v3/api-docs` | Exposes `patient-service` OpenAPI spec publicly |
+| `api-docs-auth-route` | `Path= /api-docs/auth` | `http://auth-service:4005` | `RewritePath= /api-docs/auth,/v3/api-docs` | Exposes `auth-service` OpenAPI spec publicly |
 
-### Custom JWT Filter & Error Handling
+### Custom `JwtValidation` Filter & Exception Handler
+
 - **[`JwtValidationGatewayFilterFactory.java`](api-gateway/src/main/java/com/ashu/apigateway/filter/JwtValidationGatewayFilterFactory.java)** (commit `bcfb6fd`):
-  1. Reads the `Authorization` header from `exchange.getRequest().getHeaders()`.
-  2. If `token == null` or does not start with `"Bearer "`, immediately responds with `401 Unauthorized` and completes the exchange.
-  3. Otherwise, calls `auth-service` (`GET /validate`) via `WebClient`, passing the `Authorization` header, and chains `.then(chain.filter(exchange))` upon `200 OK`.
+  - Named so Spring Cloud Gateway matches the route filter key `JwtValidation` (strip `GatewayFilterFactory` suffix).
+  - Extracts `HttpHeaders.AUTHORIZATION` from the incoming `ServerWebExchange`.
+  - Rejects missing or non-`Bearer ` headers early with `HttpStatus.UNAUTHORIZED` (`401`) and `exchange.getResponse().setComplete()`.
+  - Delegates validation of well-formed `Bearer <token>` headers to `auth-service`'s `/validate` endpoint via reactive `WebClient`.
 - **[`JwtValidationException.java`](api-gateway/src/main/java/com/ashu/apigateway/Exception/JwtValidationException.java)** (commit `67ca230`):
-  - `@RestControllerAdvice` handler for `WebClientResponseException.Unauthorized`, ensuring invalid/expired tokens from `auth-service` return HTTP `401 Unauthorized` instead of a 500 error.
+  - `@RestControllerAdvice` catching `WebClientResponseException.Unauthorized` and converting it into an HTTP `401 Unauthorized` response (`Mono<Void>`) on `ServerWebExchange`.
+
+### Port Isolation in Docker Compose
+In commits `6e8594a` (`v1.0.2`) and `692d0ba`, direct host port mappings on `patient-service` (`4000:4000`) and `auth-service` (`4005:4005`) were commented out in `docker-compose.yaml` so clients must traverse `api-gateway` on port `4004`.
 
 ---
 
-## JWT Authentication (Generation & Validation)
+## 8. JWT Token Generation & Validation (`auth-service`)
 
-Authentication is handled by `auth-service` (`4005`) using **JJWT `0.13.0`**, **Spring Security**, and **BCrypt**.
+### 1. Spring Security & Password Hashing ([`SecurityConfig.java`](auth-service/src/main/java/com/ashu/authservice/Config/SecurityConfig.java))
+- Configures `SecurityFilterChain` with `.authorizeHttpRequests(...anyRequest().permitAll())` and `.csrf(AbstractHttpConfigurer::disable)` (commit `ad573e1`) so `/login` and `/validate` accept stateless JSON/REST requests without form login or CSRF tokens, while authentication enforcement on downstream routes is handled at `api-gateway`.
+- Registers `@Bean PasswordEncoder passwordEncoder()` returning `new BCryptPasswordEncoder()`.
 
-### Security & Secret Key Setup
-- **[`SecurityConfig.java`](auth-service/src/main/java/com/ashu/authservice/Config/SecurityConfig.java)**:
-  - Disables CSRF and permits incoming requests at the Spring Security filter chain level (so `/login` and `/validate` are reachable from the gateway), while registering `BCryptPasswordEncoder` as the `PasswordEncoder` bean.
-- **[`JwtUtil.java`](auth-service/src/main/java/com/ashu/authservice/Utill/JwtUtil.java)**:
-  - Injects `${jwt.secret}` (supplied via `JWT_SECRET` in `docker-compose.yaml`).
-  - Base64-decodes the secret into bytes and creates an HMAC-SHA `SecretKey` using `Keys.hmacShaKeyFor(keyBytes)`.
+### 2. Secret Key Derivation ([`JwtUtil.java`](auth-service/src/main/java/com/ashu/authservice/Utill/JwtUtil.java))
+- Constructor injects `@Value("${jwt.secret}") String secret` (provided in `docker-compose.yaml` via `JWT_SECRET: BpyYhUYFxHnEhK5I00y3TLDJz3qkhjFEpPdQ6pJsG6q`).
+- Decodes the Base64 secret string using `Base64.getDecoder().decode(secret.getBytes(StandardCharsets.UTF_8))` and constructs an HMAC-SHA `SecretKey` via `Keys.hmacShaKeyFor(keyBytes)` (commit `862d958`).
 
-### 1. Token Generation Flow (`POST /auth/login` → `POST /login`)
-1. Client sends `LoginRequestDTO` (`email` with `@Email`/`@NotBlank`, `password` with `@NotBlank`/`@Size(min = 8)`).
-2. `AuthController.login` delegates to `AuthService.authenticate(loginRequestDTO)`.
-3. `UserService.findByEmail(email)` queries PostgreSQL (`users` table) via `UserRepository`.
-4. `passwordEncoder.matches(rawPassword, user.getPassword())` verifies the BCrypt hash (pre-seeded admin user in [`auth-service/src/main/resources/data.sql`](auth-service/src/main/resources/data.sql): `testuser@test.com` / `password123`, role `ADMIN`).
-5. On match, `JwtUtil.generateToken(email, role)` builds a compact JWT containing:
-   - `subject`: user's email
-   - `claim("role", role)`
-   - `issuedAt`: current timestamp
-   - `expiration`: 10 hours (`System.currentTimeMillis() + 1000 * 60 * 60 * 10`)
-   - Signed with `secretKey` (`HS256`).
-6. Returns `200 OK` with `LoginResponseDTO(token)`, or `401 Unauthorized` if credentials are invalid.
+### 3. Token Generation Flow (`POST /login`)
+1. [`AuthController.login`](auth-service/src/main/java/com/ashu/authservice/Controller/AuthController.java#L22-L35) validates [`LoginRequestDTO`](auth-service/src/main/java/com/ashu/authservice/DTO/LoginRequestDTO.java) (`email`: `@Email`, `@NotBlank`; `password`: `@NotBlank`, `@Size(min = 8)`).
+2. [`AuthService.authenticate`](auth-service/src/main/java/com/ashu/authservice/Service/AuthService.java#L32-L39) (commit `bdbfb64`):
+   - Queries [`UserService.findByEmail`](auth-service/src/main/java/com/ashu/authservice/Service/UserService.java) → [`UserRepository.findByEmail`](auth-service/src/main/java/com/ashu/authservice/Repository/UserRepository.java).
+   - Verifies raw password against stored BCrypt hash using `passwordEncoder.matches(loginRequestDTO.getPassword(), u.getPassword())`.
+   - Calls `jwtUtil.generateToken(u.getEmail(), u.getRole())`.
+3. [`JwtUtil.generateToken`](auth-service/src/main/java/com/ashu/authservice/Utill/JwtUtil.java#L29-L38) (commit `bbad1a9`) builds and signs the JWT:
+   - `subject`: `email` (`sub` claim)
+   - `claim("role", role)`: user's role (e.g., `"ADMIN"`)
+   - `issuedAt`: current `Date` (`iat`)
+   - `expiration`: current time + `1000 * 60 * 60 * 10` ms (**10 hours**, `exp`)
+   - `signWith(secretKey)`: signs with HMAC-SHA (`HS256`) and calls `.compact()`.
+4. Returns `200 OK` with `LoginResponseDTO(token)`, or `401 Unauthorized` if user lookup or password check fails.
 
-### 2. Token Validation Flow (`GET /validate`)
-1. `api-gateway` (or a direct caller) sends `GET /validate` with `Authorization: Bearer <token>`.
-2. `AuthController.validateToken` verifies the header starts with `"Bearer "` and passes `authHeader.substring(7)` to `AuthService.validateToken`.
-3. `JwtUtil.validateToken` executes `Jwts.parser().verifyWith((SecretKey) secretKey).build().parseSignedClaims(token)`, throwing `JwtException` on invalid signature (`SignatureException`) or malformed/expired tokens.
-4. `AuthController` returns `200 OK` when valid or `401 Unauthorized` when invalid.
-
----
-
-## Integration Testing with REST Assured
-
-The [`integration-tests`](integration-tests) module verifies live gateway + microservice behavior over HTTP against `http://localhost:4004/`.
-
-- **Setup**: Uses `RestAssured.baseURI = "http://localhost:4004/"` inside JUnit 5 `@BeforeAll`.
-- **[`AuthIntegrationTest.java`](integration-tests/src/test/java/AuthIntegrationTest.java)** (commit `db18e1e`):
-  - `shouldReturnOkWithValidToken()`: Sends `POST /auth/login` with seeded credentials (`testuser@test.com` / `password123`), asserts `statusCode(200)` and `body("token", notNullValue())`, and prints the generated JWT.
-    - *Recorded Surefire output* ([`AuthIntegrationTest.txt`](integration-tests/target/surefire-reports/AuthIntegrationTest.txt)): `Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.517 s`.
-  - `shouldReturnUnauthorizedOnInValidToken()`: Sends `POST /auth/login` with invalid credentials (`invalid@test.com` / `invalid23`) and asserts `statusCode(401)`.
-- **[`PatientIntegrationTest.java`](integration-tests/src/test/java/PatientIntegrationTest.java)** (commit `390d430`):
-  - `shouldReturnPatientsWithToken()`: First authenticates via `POST /auth/login` to extract `token` from the JSON response, then sends `GET /api/patients/findAll` with header `Authorization: Bearer <token>`, asserting `statusCode(200)` and `body("patients", notNullValue())`. *(Note: `PatientController.getAllPatients()` returns a JSON array `List<PatientDTO>` directly rather than a wrapped `"patients"` object.)*
+### 4. Token Validation Flow (`GET /validate`)
+1. [`AuthController.validateToken`](auth-service/src/main/java/com/ashu/authservice/Controller/AuthController.java#L38-L49) (commit `db99215`) reads `@RequestHeader("Authorization") String authHeader`.
+2. Checks `authHeader == null || !authHeader.startsWith("Bearer ")` → returns `401 Unauthorized`.
+3. Extracts the raw token via `authHeader.substring(7)` and passes it to [`AuthService.validateToken`](auth-service/src/main/java/com/ashu/authservice/Service/AuthService.java#L41-L49) (commit `fada09e`).
+4. [`JwtUtil.validateToken`](auth-service/src/main/java/com/ashu/authservice/Utill/JwtUtil.java#L40-L52) (commit `23dc404`) runs:
+   ```java
+   Jwts.parser().verifyWith((SecretKey) secretKey)
+           .build()
+           .parseSignedClaims(substring);
+   ```
+   - Catches `SignatureException` → throws `JwtException("Invalid JWT signature")`.
+   - Catches `JwtException` (including expired or malformed tokens) → throws `JwtException("Invalid JWT token")`.
+5. `AuthService.validateToken` returns `true` or catches `JwtException` and returns `false`; `AuthController` maps this to `200 OK` or `401 Unauthorized`.
 
 ---
 
-## Detailed Service Breakdown
+## 9. Endpoint Testing with REST Assured
+
+The [`integration-tests`](integration-tests) module is a standalone Maven test project targeting the live `api-gateway` at `http://localhost:4004/`.
+
+### [`AuthIntegrationTest.java`](integration-tests/src/test/java/AuthIntegrationTest.java) (commit `db18e1e`)
+- `@BeforeAll` sets `RestAssured.baseURI = "http://localhost:4004/";`.
+- **`shouldReturnOkWithValidToken()`**:
+  - Sends `POST /auth/login` with JSON body `{"email": "testuser@test.com", "password": "password123"}` (`Content-Type: application/json`).
+  - Asserts `statusCode(200)` and `body("token", notNullValue())`, extracts the `Response`, and prints `response.jsonPath().getString("token")`.
+  - **Observed Surefire Report** ([`AuthIntegrationTest.txt`](integration-tests/target/surefire-reports/AuthIntegrationTest.txt) & [`TEST-AuthIntegrationTest.xml`](integration-tests/target/surefire-reports/TEST-AuthIntegrationTest.xml), committed in `b25134b`): `Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.517 s`, printing a signed HS256 JWT (`sub: "testuser@test.com"`, `role: "ADMIN"`, `exp - iat = 36000 s`).
+- **`shouldReturnUnauthorizedOnInValidToken()`**:
+  - Sends `POST /auth/login` with invalid credentials (`invalid@test.com` / `invalid23`) and asserts `statusCode(401)`.
+
+### [`PatientIntegrationTest.java`](integration-tests/src/test/java/PatientIntegrationTest.java) (commit `390d430`)
+- `@BeforeAll` sets `RestAssured.baseURI = "http://localhost:4004/";`.
+- **`shouldReturnPatientsWithToken()`**:
+  1. Authenticates via `POST /auth/login` with `testuser@test.com` / `password123`, asserts `200`, and extracts `.jsonPath().get("token")`.
+  2. Issues `GET /api/patients/findAll` with `.header("Authorization", "Bearer " + token)` and asserts `statusCode(200)` and `.body("patients", notNullValue())`.
+  - *(Code Note: [`PatientController.getAllPatients()`](patient-service/src/main/java/com/ashu/patientservice/Controller/PatientController.java#L27-L31) returns `ResponseEntity<List<PatientDTO>>` directly as a JSON array rather than an object with a `"patients"` wrapper property, and no Surefire report for `PatientIntegrationTest` is present in `integration-tests/target/surefire-reports`.)*
+
+---
+
+## 10. Detailed Reference of Every Service & Container
 
 ### 1. `patient-service`
-- **Port**: `4000` | **Database**: `patient-service-db` (`postgres:16`, DB `db`, host port `5000:5432`)
-- **Domain Model** ([`Patient.java`](patient-service/src/main/java/com/ashu/patientservice/Model/Patient.java)):
-  - `id` (`UUID`, `@GeneratedValue(strategy = GenerationType.AUTO)`)
-  - `name` (`String`, `@NotNull`)
-  - `email` (`String`, `@NotNull`, `@Email`, `@Column(unique = true)`)
-  - `address` (`String`, `@NotNull`)
-  - `dateOfBirth` (`LocalDate`, `@NotNull`)
-  - `registered_Date` (`LocalDateTime`, `@CreationTimestamp`)
-- **REST Endpoints** (`/patients` directly, or `/api/patients` via gateway):
-  - `GET /patients/findAll` → `200 OK` returning `List<PatientDTO>`
-  - `POST /patients/add` → `202 Accepted` returning created `PatientDTO` (checks duplicate email, saves patient, calls `BillingServiceGrpcClient.createBillingAccount`, publishes `PatientEvent` to Kafka)
-  - `PUT /patients/{id}/update` → `202 Accepted` returning updated `PatientDTO` (checks patient existence and `existsByEmailAndIdNot`)
+- **Container**: `patient-service` (`ashutoshdocker91/patient-service:latest`) | **Port**: `4000` (internal only in Compose)
+- **Depends On**: `patient-service-db` (`service_healthy`), `billing-service` (`service_started`), `kafka` (`service_started`)
+- **Environment Overrides in `docker-compose.yaml`**:
+  - `SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:9092`
+  - `BILLING_SERVICE_ADDRESS=billing-service`, `BILLING_SERVICE_GRPC_PORT=9001`
+  - `SPRING_DATASOURCE_URL=jdbc:postgresql://patient-service-db:5432/db`, `SPRING_DATASOURCE_USERNAME=ashu`, `SPRING_DATASOURCE_PASSWORD=ashu`
+  - `SPRING_JPA_HIBERNATE_DDL_AUTO=update`, `SPRING_JPA_SHOW_SQL="true"`, `SPRING_SQL_INIT_MODE=always`
+- **Domain & Persistence**:
+  - [`Patient.java`](patient-service/src/main/java/com/ashu/patientservice/Model/Patient.java): `id` (`UUID`, `GenerationType.AUTO`—changed from `IDENTITY` in `648ab86` to avoid UUID conflict), `name`, `email` (`@Email`, `@Column(unique = true)`), `address`, `dateOfBirth` (`LocalDate`, updated in `09b3a0f`), `registered_Date` (`LocalDateTime`, `@CreationTimestamp`).
+  - [`PatientRepository.java`](patient-service/src/main/java/com/ashu/patientservice/Repository/PatientRepository.java): `JpaRepository<Patient, UUID>` + `existsByEmail(String)` + `existsByEmailAndIdNot(String, UUID)` (added in `da7fa94` so updates don't conflict with the patient's own existing email).
+  - [`data.sql`](patient-service/src/main/resources/data.sql): Creates `patient` table if missing and idempotently seeds **15 patients** (`John Doe` through `Isabella Walker`) using `WHERE NOT EXISTS`.
+- **DTOs & Mapping**:
+  - [`PatientRequestDTO.java`](patient-service/src/main/java/com/ashu/patientservice/Controller/PatientRequestDTO.java): `name` (`@NotBlank`, `@Size(max = 100)`), `email` (`@NotBlank`, `@Email`), `address` (`@NotBlank`), `dateOfBirth` (`@NotBlank`, parsed with `LocalDate.parse`).
+  - [`PatientDTO.java`](patient-service/src/main/java/com/ashu/patientservice/DTO/PatientDTO.java): Exposes `id`, `name`, `email`, `dateOfBirth`, `address` (omitting `registered_Date`).
+  - [`PatientMapper.java`](patient-service/src/main/java/com/ashu/patientservice/mapper/PatientMapper.java): Static `toPatientDTO`, `toPatient`, and `updatingPatient` helpers.
+- **API Endpoints** (`/patients`, or `/api/patients` via gateway):
+  - `GET /patients/findAll` → `200 OK` (`List<PatientDTO>`)
+  - `POST /patients/add` → `202 Accepted` (`PatientDTO`) — validates unique email, saves to DB, triggers gRPC `CreateBillingAccount`, emits Kafka `Patient_Created`
+  - `PUT /patients/{id}/update` → `202 Accepted` (`PatientDTO`) — checks ID existence and `existsByEmailAndIdNot`
   - `DELETE /patients/{id}/delete` → `200 OK` (`"Deleted"`)
 - **Exception Handling** ([`GlobalExceptionHandler.java`](patient-service/src/main/java/com/ashu/patientservice/Exception/GlobalExceptionHandler.java)):
-  - Handles `MethodArgumentNotValidException` (field-level map), `EmailAlreadyExitsException`, and `PatientNotFoundException` with `400 Bad Request`.
-- **Seed Data** ([`patient-service/src/main/resources/data.sql`](patient-service/src/main/resources/data.sql)): Pre-populates 15 patients idempotently (`WHERE NOT EXISTS`) with fixed UUIDs.
+  - `MethodArgumentNotValidException` → `400 Bad Request` with `{field: defaultMessage}` map (refined to `getFieldErrors()` in `8ccb643`)
+  - `EmailAlreadyExitsException` → `400 Bad Request` (`{"message": "Email already exists"}`)
+  - `PatientNotFoundException` → `400 Bad Request` (`{"message": "Patient doesn't exists"}`)
 
 ### 2. `billing-service`
-- **Ports**: `4001` (HTTP), `9001` (gRPC)
-- **Responsibilities**: Exposes `BillingGrpcService` (`CreateBillingAccount` RPC) over gRPC (`9001`). Accepts `BillingRequest` (`patientId`, `name`, `email`) and returns `BillingResponse` (`accountId`, `status`).
-- **Docker**: Multi-stage build exposing `4001` and `9001`; depends on `kafka` in `docker-compose.yaml`.
+- **Container**: `billing-service` (`ashutoshdocker91/billing-service:latest`) | **Ports**: `4001:4001` (HTTP), `9001:9001` (gRPC)
+- **Depends On**: `kafka` (`service_started`)
+- **Implementation**:
+  - [`BillingGrpcService.java`](billing-service/src/main/java/com/ashu/billingservice/grpc/BillingGrpcService.java): `@GrpcService` implementation of `BillingServiceGrpc.BillingServiceImplBase` exposing `createBillingAccount(BillingRequest, StreamObserver<BillingResponse>)` returning `accountId = "1234"` and `status = "ACTIVE"`.
+  - [`billing_service.proto`](billing-service/src/main/proto/billing_service.proto): Defines `BillingService`, `BillingRequest`, and `BillingResponse`.
 
 ### 3. `analytics-service`
-- **Port**: `4002`
-- **Responsibilities**: Consumes Protobuf-serialized `PatientEvent` messages from the `patient` Kafka topic under consumer group `analytics-service` and logs patient creation events (`PatientId`, `PatientName`, `PatientEmail`, `EventType`).
+- **Container**: `analytics-service` (`ashutoshdocker91/analytics-service:latest`) | **Port**: `4002:4002`
+- **Environment**: `SPRING_KAFKA_BOOTSTRAP_SERVERS : kafka:9092`
+- **Implementation**:
+  - [`KafkaConsumer.java`](analytics-service/src/main/java/com/ashu/analyticsservice/Kafka/KafkaConsumer.java): `@KafkaListener(topics="patient", groupId = "analytics-service")` consuming binary Protobuf messages and logging decoded fields.
+  - [`patient_event.proto`](analytics-service/src/main/proto/patient_event.proto): Defines `patient.events.PatientEvent`.
 
 ### 4. `auth-service`
-- **Port**: `4005` | **Database**: `auth-service-db` (`postgres:16`, DB `auth`, host port `5001:5432`)
-- **Domain Model** ([`User.java`](auth-service/src/main/java/com/ashu/authservice/Model/User.java)):
-  - Mapped to `users` table with `id` (`UUID`), `email` (`unique`), `password` (BCrypt hash), `role` (`String`).
-- **Endpoints** (`/` directly, or `/auth/**` via gateway):
-  - `POST /login`: Authenticates user and issues a 10-hour signed JWT.
-  - `GET /validate`: Validates a `Bearer` JWT signature and expiration.
-- **Seed Data** ([`auth-service/src/main/resources/data.sql`](auth-service/src/main/resources/data.sql)): Inserts default admin `testuser@test.com` (`password123`, role `ADMIN`).
+- **Container**: `auth-service` (`ashutoshdocker91/auth-service:latest`) | **Port**: `4005` (internal only in Compose)
+- **Depends On**: `auth-service-db` (`service_healthy`)
+- **Environment Overrides in `docker-compose.yaml`**:
+  - `JWT_SECRET=BpyYhUYFxHnEhK5I00y3TLDJz3qkhjFEpPdQ6pJsG6q`
+  - `SPRING_DATASOURCE_URL=jdbc:postgresql://auth-service-db:5432/auth`, `SPRING_DATASOURCE_USERNAME=ashu`, `SPRING_DATASOURCE_PASSWORD=ashu`
+  - `SPRING_JPA_HIBERNATE_DDL_AUTO=update`, `SPRING_JPA_SHOW_SQL="true"`, `SPRING_SQL_INIT_MODE=always`
+- **Implementation**:
+  - [`User.java`](auth-service/src/main/java/com/ashu/authservice/Model/User.java): `@Table(name = "users")` with `UUID id`, unique `@Email email`, `password`, `role`.
+  - [`data.sql`](auth-service/src/main/resources/data.sql): Seeds `testuser@test.com` (`id = 223e4567-e89b-12d3-a456-426614174006`, BCrypt hash for `password123`, role `ADMIN`).
+  - Endpoints: `POST /login` (`AuthController.login`) and `GET /validate` (`AuthController.validateToken`).
 
 ### 5. `api-gateway`
-- **Port**: `4004`
-- **Responsibilities**: Single public entry point routing `/auth/**` to `auth-service`, `/api/patients/**` (protected by `JwtValidationGatewayFilterFactory`) to `patient-service`, and `/api-docs/*` routes to downstream OpenAPI endpoints.
+- **Container**: `api-gateway` (`ashutoshdocker91/apigateway:latest`) | **Port**: `4004:4004`
+- **Depends On**: `patient-service` (`service_started`), `auth-service` (`service_started`)
+- **Environment**: `AUTH_SERVICE_URL=http://auth-service:4005`
+- **Implementation**:
+  - [`application.yml`](api-gateway/src/main/resources/application.yml): 4 gateway routes (`auth-service-route`, `patient-service-route`, `api-docs-patient-route`, `api-docs-auth-route`).
+  - [`JwtValidationGatewayFilterFactory.java`](api-gateway/src/main/java/com/ashu/apigateway/filter/JwtValidationGatewayFilterFactory.java) & [`JwtValidationException.java`](api-gateway/src/main/java/com/ashu/apigateway/Exception/JwtValidationException.java).
 
-### 6. `integration-tests`
-- **Responsibilities**: Standalone Maven test suite running REST Assured tests against the live gateway (`http://localhost:4004/`) to validate authentication and protected patient endpoints.
+### 6. Databases & Messaging Infrastructure (`docker-compose.yaml`)
+- **`patient-service-db`**: `postgres:16`, DB `db`, credentials `ashu`/`ashu`, host port `5000:5432`, volume `patient-service-db`, healthcheck `pg_isready -U ashu -d db`.
+- **`auth-service-db`**: `postgres:16`, DB `auth`, credentials `ashu`/`ashu`, host port `5001:5432`, volume `auth-service-db`, healthcheck `pg_isready -U ashu -d auth`.
+- **`kafka` (`kafka-server`)**: `apache/kafka:latest` in KRaft mode, host ports `9092:9092` and `9094:9094`.
 
----
-
-## Git & GitHub Evolution Timeline
-
-The repository was developed incrementally across four tagged milestones and two GitHub Pull Requests:
-
-| Milestone / Tag | Date | Summary from Git & GitHub Logs |
-| :--- | :--- | :--- |
-| **Initial Setup → PR #1** (`c1854cd` → `54f2697`) | 2026-12-06 – 2026-12-09 | Bootstrapped `patient-service` with H2, added `Patient` model, `data.sql`, DTOs, mapper, CRUD endpoints, custom exceptions, OpenAPI (`springdoc`), migrated to PostgreSQL 16, and added `Dockerfile` + `docker-compose.yaml`. Merged via [PR #1](https://github.com/Prince-decoder/Patient-Management-System/pull/1) (*"Patient Initial Service completed"*). |
-| **`v1.0.1`** (`ea85124` → `fb3a962`) | 2026-12-09 – 2026-12-12 | Added `billing-service` with `billing_service.proto` & `BillingGrpcService`, wired `BillingServiceGrpcClient` in `patient-service`, added `analytics-service` + Apache Kafka (`KafkaProducer` / `KafkaConsumer` using `patient_event.proto`), and updated `docker-compose.yaml`. Tag: *`functional billing-service,patient-service and Analytics-service`*. |
-| **`v1.0.2`** (`4c29fd1` → `6e8594a`) | 2026-12-12 – 2026-12-13 | Created `api-gateway` with Spring Cloud Gateway WebFlux, configured routes (`/api/patients/**`, `/api-docs/patients`), added `Dockerfile` and Compose integration. Tag: *`full functional till api-gateway`*. |
-| **`v1.0.3`** (`312a2ca` → `db99215`) | 2026-12-13 – 2026-12-15 | Created `auth-service` with Spring Security (`BCryptPasswordEncoder`), `User` entity + `data.sql`, `JwtUtil` (HMAC-SHA key from `JWT_SECRET`), `/login` token generation, `/validate` token verification, PostgreSQL config, and `Dockerfile`. Tag: *`fully functional auth service`*. |
-| **`v2.0.0` → PR #2** (`bcfb6fd` → `958f02b`) | 2026-12-16 | Added `JwtValidationGatewayFilterFactory` + `JwtValidationException` in `api-gateway`, routed `/auth/**` and `/api-docs/auth`, added `auth-service` + `auth-service-db` to `docker-compose.yaml`, and built `integration-tests` using REST Assured & JUnit 5. Tagged `v2.0.0` (*`Fully functional Patient management system`*) and merged into `main` via [PR #2](https://github.com/Prince-decoder/Patient-Management-System/pull/2) (*"Full functional patient service"*). |
+### 7. `integration-tests`
+- Standalone test harness using REST Assured `6.3.0` + JUnit Jupiter `6.1.3` + Surefire `3.5.3` with [`AuthIntegrationTest.java`](integration-tests/src/test/java/AuthIntegrationTest.java) and [`PatientIntegrationTest.java`](integration-tests/src/test/java/PatientIntegrationTest.java).
 
 ---
 
-## Running the System
+## 11. Git & GitHub Development History
 
-### Prerequisites
-- Docker & Docker Compose
-- Java 25 & Maven (only needed if building/running outside Docker or running `integration-tests`)
+| Milestone / Tag | Commit Range | Dates | Key Commits & Changes Recorded in Git/GitHub |
+| :--- | :--- | :--- | :--- |
+| **Repo Bootstrap & `patient-service`** ([PR #1](https://github.com/Prince-decoder/Patient-Management-System/pull/1)) | `c1854cd` → `54f2697` | 2026-12-06 – 2026-12-09 | • `6a712f8`–`485b89e`: Bootstrapped `patient-service`, `Patient` entity, H2 console/DB on port `4000`, `648ab86` fixed UUID `GenerationType.AUTO` conflict.<br>• `3de3c6b`–`1683600`: Seed `data.sql`, DTOs, `PatientMapper`, `PatientService`, `PatientController` CRUD, `EmailAlreadyExitsException`, `PatientNotFoundException`.<br>• `da7fa94`–`c6546d1`: Added `existsByEmailAndIdNot`, field-level validation errors, `springdoc-openapi` + `@Tag`/`@Operation`.<br>• `416def6`–`3fa1b97`: Migrated H2 → PostgreSQL 16, added multi-stage `Dockerfile` and initial `docker-compose.yaml`. Merged via PR #1 (*"Patient Initial Service completed"*). |
+| **`v1.0.1`** (`functional billing-service,patient-service and Analytics-service`) | `ea85124` → `fb3a962` | 2026-12-09 – 2026-12-12 | • `ea85124`–`1d89ae8`: Added `billing-service`, initially configured `net.devh` gRPC, then refactored to native Spring Boot `4.2.0` `spring-boot-starter-grpc-server` + `protobuf-maven-plugin`.<br>• `67b3861`–`b7b6af6`: Added `billing_service.proto`, `BillingGrpcService`, `BillingServiceGrpcClient`, wired gRPC call inside `PatientService.setPatient`, added `billing-service` to Compose.<br>• `0cfe13b`–`fb3a962`: Added `analytics-service`, `patient_event.proto`, `KafkaProducer`, `KafkaConsumer`, `protobuf-java` deserialization, and Kafka KRaft + `analytics-service` to Compose. |
+| **`v1.0.2`** (`full functional till api-gateway`) | `4c29fd1` → `6e8594a` | 2026-12-12 – 2026-12-13 | • `4c29fd1`–`f61e5f2`: Added `api-gateway`, switched properties to `application.yml`, added `patient-service-route` & `api-docs-patient-route`, configured `<finalName>` and `Dockerfile`.<br>• `d2681ab`–`6e8594a`: Added `api-gateway` (`4004:4004`) to `docker-compose.yaml` and commented out direct host port `4000:4000` on `patient-service`. |
+| **`v1.0.3`** (`fully functional auth service`) | `312a2ca` → `db99215` | 2026-12-13 – 2026-12-15 | • `312a2ca`–`18b4796`: Added `auth-service`, `SecurityConfig` (`BCryptPasswordEncoder`), `LoginRequestDTO`/`LoginResponseDTO`, `JwtUtil` (Base64 `JWT_SECRET`, HS256 signing), `User` entity, `UserRepository`, `UserService`, `AuthService.authenticate`, `AuthController.login`, and seeded `data.sql`.<br>• `43dd25f`–`db99215`: Configured PostgreSQL (`localhost:5001/auth`), added `Dockerfile`, and implemented `/validate` token verification across `JwtUtil`, `AuthService`, and `AuthController`. |
+| **`v2.0.0`** (`Fully functional Patient management system`) & [PR #2](https://github.com/Prince-decoder/Patient-Management-System/pull/2) | `bcfb6fd` → `958f02b` | 2026-12-16 | • `bcfb6fd`–`692d0ba`: Added `JwtValidationGatewayFilterFactory`, `JwtValidationException`, `spring-boot-starter-webclient`, `/auth/**` + `/api-docs/auth` routes, `JwtValidation` filter on `patient-service-route`, and `auth-service` + `auth-service-db` in `docker-compose.yaml`.<br>• `023f775`–`ad0dded`: Added REST Assured `6.3.0` + JUnit Jupiter `6.1.3`, implemented `AuthIntegrationTest` & `PatientIntegrationTest`, recorded Surefire output, updated `.gitignore`, tagged `v2.0.0`, and merged `master` → `main` via PR #2 (*"Full functional patient service"*). |
 
-### 1. Start All Services with Docker Compose
+---
+
+## 12. Running & Verifying Locally
+
+### Start Full Stack with Docker Compose
 ```bash
 docker compose up --build -d
 ```
 
-Exposed host ports:
-- **API Gateway**: `http://localhost:4004`
-- **Billing Service**: `http://localhost:4001` (HTTP), `localhost:9001` (gRPC)
-- **Analytics Service**: `http://localhost:4002`
-- **Kafka (External Listener)**: `localhost:9094`
-- **Patient Postgres DB**: `localhost:5000` (`db`, user/pass: `ashu`/`ashu`)
-- **Auth Postgres DB**: `localhost:5001` (`auth`, user/pass: `ashu`/`ashu`)
+### Verify Authentication & Patient Workflows via Gateway (`:4004`)
+```bash
+# 1. Authenticate and capture JWT token
+TOKEN=$(curl -s -X POST http://localhost:4004/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"testuser@test.com","password":"password123"}' | jq -r '.token')
 
-### 2. Example API Flow via Gateway (`:4004`)
-1. **Obtain a JWT token**:
-   ```bash
-   curl -X POST http://localhost:4004/auth/login \
-     -H "Content-Type: application/json" \
-     -d '{"email":"testuser@test.com","password":"password123"}'
-   ```
-2. **Fetch patients through the protected route**:
-   ```bash
-   curl http://localhost:4004/api/patients/findAll \
-     -H "Authorization: Bearer <YOUR_JWT_TOKEN>"
-   ```
-3. **Create a patient** (triggers PostgreSQL save → gRPC `CreateBillingAccount` → Kafka `Patient_Created` event):
-   ```bash
-   curl -X POST http://localhost:4004/api/patients/add \
-     -H "Content-Type: application/json" \
-     -H "Authorization: Bearer <YOUR_JWT_TOKEN>" \
-     -d '{
-       "name": "Test Patient",
-       "email": "test.patient@example.com",
-       "address": "100 Health Way",
-       "dateOfBirth": "1992-05-10"
-     }'
-   ```
+# 2. Fetch seeded patients through JwtValidation filter
+curl -s http://localhost:4004/api/patients/findAll \
+  -H "Authorization: Bearer $TOKEN"
 
-### 3. View OpenAPI Specs via Gateway
-- Patient Service OpenAPI JSON: `http://localhost:4004/api-docs/patients`
-- Auth Service OpenAPI JSON: `http://localhost:4004/api-docs/auth`
+# 3. Create a patient (Postgres save -> gRPC billing account -> Kafka Patient_Created event)
+curl -i -X POST http://localhost:4004/api/patients/add \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{
+    "name": "Alice Tester",
+    "email": "alice.tester@example.com",
+    "address": "42 Spring Ave",
+    "dateOfBirth": "1994-07-19"
+  }'
 
-### 4. Run Integration Tests
-With the Docker Compose stack running on `localhost:4004`:
+# 4. Inspect analytics-service logs to verify Kafka consumption
+docker logs analytics-service
+```
+
+### Access OpenAPI JSON via Gateway
+- Patient Service: `http://localhost:4004/api-docs/patients`
+- Auth Service: `http://localhost:4004/api-docs/auth`
+
+### Run REST Assured Integration Tests
 ```bash
 cd integration-tests
-mvn test
+mvn test -Dtest=AuthIntegrationTest   # or `mvn test`
 ```
