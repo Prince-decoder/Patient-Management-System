@@ -2,7 +2,9 @@ package com.ashu.authservice.Controller;
 
 import com.ashu.authservice.DTO.LoginRequestDTO;
 import com.ashu.authservice.DTO.LoginResponseDTO;
+import com.ashu.authservice.Model.UserRequestDTO;
 import com.ashu.authservice.Service.AuthService;
+import com.ashu.authservice.Service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,9 +17,13 @@ import java.util.Optional;
 @RestController
 public class AuthController {
 
-    @Autowired
-    private AuthService authService;
+    private final AuthService authService;
+    private final UserService userService;
 
+    public AuthController(AuthService authService, UserService userService) {
+        this.authService = authService;
+        this.userService = userService;
+    }
     @Operation(summary = "for generation of tokken")
     @PostMapping("/login")
     public ResponseEntity<LoginResponseDTO> login(@RequestBody @Valid LoginRequestDTO loginRequestDTO) {
@@ -32,6 +38,13 @@ public class AuthController {
         LoginResponseDTO loginResponseDTO = new LoginResponseDTO(token);
 
         return ResponseEntity.ok(loginResponseDTO);
+    }
+
+    @Operation(summary = "Adding new user to Data base")
+    @PostMapping("/register")
+    public ResponseEntity<String> createUser (@RequestBody @Valid UserRequestDTO usr)
+    {
+        return userService.createUser(usr);
     }
 
     @Operation(summary = "Validate token")
