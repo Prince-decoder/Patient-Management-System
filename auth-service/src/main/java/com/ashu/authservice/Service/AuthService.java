@@ -1,20 +1,13 @@
 package com.ashu.authservice.Service;
 
 import com.ashu.authservice.DTO.LoginRequestDTO;
-import com.ashu.authservice.DTO.LoginResponseDTO;
-import com.ashu.authservice.Model.User;
 import com.ashu.authservice.Model.UserDetail;
-import com.ashu.authservice.Repository.UserRepository;
 import com.ashu.authservice.Utill.JwtUtil;
 import io.jsonwebtoken.JwtException;
-import jakarta.validation.Valid;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
-import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
