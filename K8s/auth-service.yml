@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth-service-deployment
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: auth
+
+  template:
+    metadata:
+      labels:
+        app: auth
+
+    spec:
+      containers:
+        - name: auth
+          image: ashutoshdocker91/auth-service:latest
+          env:
+            - name: SPRING_DATASOURCE_URL
+              value: "jdbc:postgresql://auth-database-service:5432/auth"
+            - name: SPRING_DATASOURCE_USER
+              value: "ashu"
+            - name: SPRING_DATASOURCE_PASSWORD
+              value: "Ashu"
+            - name: JWT_SECRET
+              value: "your-secret"
+          ports:
+            - containerPort: 4005
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth-service-service
+spec:
+  selector:
+    app: auth
+  type: NodePort
+  ports:
+    - port: 80
+      targetPort: 4005
+      nodePort: 30200
