@@ -1,4 +1,4 @@
-FROM maven:4.0.0-rc-7-eclipse-temurin-25-noble as builder
+FROM maven:4.0.0-rc-7-eclipse-temurin-25-noble AS builder
 
 WORKDIR /app
 
@@ -10,7 +10,7 @@ COPY src ./src
 
 RUN mvn clean package -DskipTests
 
-FROM openjdk:28-ea-trixie as runner
+FROM eclipse-temurin:25-jre-noble AS runner
 
 WORKDIR /app
 
